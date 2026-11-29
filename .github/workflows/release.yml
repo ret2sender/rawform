@@ -24,7 +24,8 @@
 #     draft titled after the tag and filled with the previous version. A
 #     pre-release suffix on the tag (v1.4.0-rc1) is allowed, for the dry
 #     runs described below; anything else that differs fails in seconds
-#     rather than after the FFmpeg build.
+#     rather than after the FFmpeg build. The same job holds the Flatpak
+#     runtime branch to the minor of the Qt pin in packaging/QT_VERSION.txt.
 #   - The macOS job is the CI macos recipe plus `make BUILD_TYPE=Release
 #     RAWFORM_FFMPEG=on dmg`. This is the one CI exercise of the Makefile
 #     path (CI configures CMake directly): QT_PREFIX resolves through `brew
@@ -147,6 +148,11 @@ jobs:
               echo "error: tag $RELEASE_TAG does not match ui/VERSION.txt ($VERSION)" >&2
               exit 1 ;;
           esac
+
+      # The Flatpak's runtime branch is its Qt minor version; it must equal
+      # the minor of the Qt the dmg bundles (packaging/QT_VERSION.txt).
+      - name: Check the Qt pin
+        run: scripts/check-qt-pin.sh
 
   macos-dmg:
     name: macOS dmg (arm64)

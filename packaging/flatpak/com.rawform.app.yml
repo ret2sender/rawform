@@ -24,10 +24,12 @@
 #       build-flatpak ~/dev/cpp/rawform/packaging/flatpak/com.rawform.app.yml
 #   flatpak run com.rawform.app
 #
-# Runtime choice: the KDE runtime tracks Qt releases branch-for-branch; 6.11
-# matches the Qt 6.11.1 both dev machines run and is published on Flathub.
-# The project sets no Qt minimum and uses no 6.11-only API, so an older
-# branch would also build if a target ever needed one. The freedesktop base
+# Runtime choice: the KDE runtime tracks Qt releases branch-for-branch, so
+# its branch is the Qt minor version this bundle ships. The branch follows
+# packaging/QT_VERSION.txt, the Qt version the dmg bundles, and
+# scripts/check-qt-pin.sh fails when the two minors differ. The project sets
+# no Qt minimum and uses no 6.11-only API, so an older branch would also
+# build if a target ever needed one. The freedesktop base
 # under the KDE runtime supplies the PipeWire client libraries (and the Sdk
 # their headers), ALSA, ogg/vorbis, and the graphics stack.
 #

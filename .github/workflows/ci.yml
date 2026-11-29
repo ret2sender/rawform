@@ -4,7 +4,7 @@
 #
 # ---------------------------------------------------------------------------
 # CI: build both platforms and run the full test set, plus one engine-only
-# TSan job and one sink-less engine CLI build.
+# TSan job, one sink-less engine CLI build and the Qt pin check.
 #
 # Job design notes:
 #   - The Linux jobs run in a Fedora container, not on the Ubuntu host:
@@ -242,3 +242,17 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build-tsan --output-on-failure
+
+  # The release Qt pin against every Flatpak runtime branch on the release
+  # path. Offline and seconds long, so it runs apart from the container
+  # builds and reports without waiting on them.
+  qt-pin:
+    name: Qt pin matches the Flatpak runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Check the Qt pin
+        run: scripts/check-qt-pin.sh
