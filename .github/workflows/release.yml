@@ -58,7 +58,8 @@
 #     irrelevant to the artifact: everything builds against
 #     org.kde.Platform//6.11 inside the Flatpak sandbox, and the bundle is
 #     distro-agnostic by construction (x86_64 only, matching the runner;
-#     the release notes say so rather than implying otherwise).
+#     the artifact name carries the arch, and the README's Flatpak section
+#     points other architectures at the manifest).
 #   - flatpak-builder runs from a scratch directory outside the workspace,
 #     for the same reason the manifest header mandates it locally: the tool
 #     drops state and stray ref-named files into the CWD, and the
@@ -270,6 +271,26 @@ jobs:
             https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub \
             org.kde.Platform//6.11 org.kde.Sdk//6.11
+
+      # Only the runtime's minor can be pinned; its patch level is whatever
+      # the branch carries today, and at run time the user's installed
+      # runtime decides. This records the one the bundle was built against,
+      # read from the Platform's QtCore library name, and fails if its minor
+      # is not the pin's.
+      - name: Log the runtime's Qt
+        run: |
+          BRANCH="$(sed -nE "s/^runtime-version:[[:space:]]*'([0-9]+\.[0-9]+)'.*/\1/p" \
+            packaging/flatpak/com.rawform.app.yml)"
+          PIN="$(tr -d '[:space:]' < packaging/QT_VERSION.txt)"
+          flatpak info --user "org.kde.Platform//$BRANCH"
+          LOCATION="$(flatpak info --user --show-location "org.kde.Platform//$BRANCH")"
+          CORE="$(ls "$LOCATION"/files/lib/*/libQt6Core.so.6.*.* | head -n 1)"
+          QT="${CORE##*/libQt6Core.so.}"
+          echo "org.kde.Platform//$BRANCH carries Qt $QT"
+          if [ "${QT%.*}" != "${PIN%.*}" ]; then
+            echo "error: the runtime's Qt $QT is not the minor of the pin $PIN" >&2
+            exit 1
+          fi
 
       # Restore and save are split so the state is saved EVEN WHEN THE JOB
       # FAILS: a plain actions/cache only saves on success, which during
