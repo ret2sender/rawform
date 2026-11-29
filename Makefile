@@ -70,29 +70,25 @@ endif
 # Qt discovery
 #
 # Qt has no standard install location on macOS, so CMake must be told where it
-# is. QT_PREFIX is resolved in this order:
+# is. A QT_PREFIX passed on the command line or set in the environment is used
+# as given: a wrong one fails in check-qt instead of silently falling back.
+# Otherwise scripts/find-qt.sh picks one, in this order:
 #
-#   1. whatever is passed on the command line or set in the environment
+#   1. the newest ~/Qt/<X.Y>.*/macos or gcc_64, X.Y being the minor of
+#      packaging/QT_VERSION.txt, the Qt version releases ship
 #   2. Homebrew's qt formula
-#   3. the Qt online installer's default location (~/Qt/6.x.x/macos), newest
-#      version first
+#   3. the newest ~/Qt/6.*/macos or gcc_64 of any minor, with a note that it
+#      is not the release's minor
 #
-# A candidate only counts if it actually contains Qt6Config.cmake: `brew
-# --prefix qt` prints a path whether or not the formula is installed, so the
-# path alone proves nothing (the scenario this prevents: a machine that uses
-# the online installer and has no brew qt formula still gets a brew path).
+# A candidate only counts if it actually contains Qt6Config.cmake; the
+# script's header has the details.
 # ---------------------------------------------------------------------------
+MAKEFILE_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
+
 QT_PREFIX ?=
 
 ifeq ($(strip $(QT_PREFIX)),)
-QT_PREFIX := $(shell brew --prefix qt 2>/dev/null)
-endif
-ifeq ($(wildcard $(QT_PREFIX)/lib/cmake/Qt6/Qt6Config.cmake),)
-# Online-installer layouts on both platforms: macos on the Mac,
-# gcc_64 on Linux. The sort picks the newest version; the Qt6Config.cmake
-# check below still decides, so a plausible-but-empty path proves nothing on
-# either leg.
-QT_PREFIX := $(lastword $(sort $(wildcard $(HOME)/Qt/6.*/macos $(HOME)/Qt/6.*/gcc_64)))
+QT_PREFIX := $(shell "$(MAKEFILE_DIR)scripts/find-qt.sh" --home "$(HOME)")
 endif
 
 QT_CONFIG := $(wildcard $(QT_PREFIX)/lib/cmake/Qt6/Qt6Config.cmake)
@@ -139,9 +135,10 @@ check-qt:
 		echo "  Install Qt with the online installer (https://www.qt.io/download-qt-installer)"; \
 		echo "  or via Homebrew:"; \
 		echo "      brew install qt"; \
+		echo "  Releases ship the Qt version in packaging/QT_VERSION.txt."; \
 		echo; \
 		echo "  Or point this build at an existing installation:"; \
-		echo "      make QT_PREFIX=\$$HOME/Qt/6.10.0/macos"; \
+		echo "      make QT_PREFIX=\$$HOME/Qt/6.11.3/macos"; \
 		echo "      make QT_PREFIX=\"\$$(brew --prefix qt)\""; \
 		echo; \
 		exit 1; \

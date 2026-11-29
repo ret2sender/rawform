@@ -47,8 +47,9 @@
 #   scripts/macdeploy.sh [path/to/rawform.app] [--dmg]
 #
 # Environment:
-#   QT_PREFIX           Qt installation prefix (default: macdeployqt on PATH,
-#                       then `brew --prefix qt`, then the newest ~/Qt/6.x.x/macos)
+#   QT_PREFIX           Qt installation prefix (default: the newest ~/Qt tree
+#                       of the pinned minor, then macdeployqt on PATH, then the
+#                       rest of scripts/find-qt.sh's order)
 #   QMLDIR              QML source directory to scan (default: ui/Sources/qml)
 #   APPSTORE_COMPLIANT  Pass -appstore-compliant to macdeployqt, skipping
 #                       plugins that use private API (default: 1; set 0 to
@@ -114,27 +115,28 @@ fi
 # ---------------------------------------------------------------------------
 # Locate macdeployqt
 #
-# The Makefile's Qt discovery order with a PATH lookup added: explicit
-# QT_PREFIX, then PATH, then Homebrew, then the Qt online installer layout. A
-# candidate only counts if the binary is actually executable there.
+# An explicit QT_PREFIX wins. Then the Makefile's search (scripts/find-qt.sh)
+# runs in two halves around a PATH lookup: the ~/Qt tree of the pinned minor
+# first, so a stray macdeployqt on PATH cannot outrank the release's Qt, then
+# PATH, then the rest of the search. A candidate only counts if the binary is
+# actually executable there.
 # ---------------------------------------------------------------------------
+FIND_QT="$(dirname "$0")/find-qt.sh"
 MACDEPLOYQT=""
 if [[ -n "${QT_PREFIX:-}" && -x "$QT_PREFIX/bin/macdeployqt" ]]; then
     MACDEPLOYQT="$QT_PREFIX/bin/macdeployqt"
+elif prefix="$("$FIND_QT" --tool macdeployqt --pinned-only)"; then
+    MACDEPLOYQT="$prefix/bin/macdeployqt"
 elif command -v macdeployqt >/dev/null 2>&1; then
     MACDEPLOYQT="$(command -v macdeployqt)"
-elif command -v brew >/dev/null 2>&1 && [[ -x "$(brew --prefix qt 2>/dev/null)/bin/macdeployqt" ]]; then
-    MACDEPLOYQT="$(brew --prefix qt)/bin/macdeployqt"
-else
-    for d in "$HOME"/Qt/6.*/macos; do
-        [[ -x "$d/bin/macdeployqt" ]] && MACDEPLOYQT="$d/bin/macdeployqt"
-    done
+elif prefix="$("$FIND_QT" --tool macdeployqt)"; then
+    MACDEPLOYQT="$prefix/bin/macdeployqt"
 fi
 
 if [[ -z "$MACDEPLOYQT" ]]; then
     echo "error: macdeployqt not found." >&2
     echo "       Set QT_PREFIX to your Qt installation, e.g.:" >&2
-    echo "         QT_PREFIX=\$HOME/Qt/6.11.1/macos scripts/macdeploy.sh" >&2
+    echo "         QT_PREFIX=\$HOME/Qt/6.11.3/macos scripts/macdeploy.sh" >&2
     exit 1
 fi
 

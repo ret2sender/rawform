@@ -231,8 +231,10 @@ build runs with no audio and there is no Windows release.
 ### macOS
 
 Qt comes from the [Qt online installer](https://www.qt.io/download-qt-installer)
-or Homebrew (`brew install qt`). The remaining dependencies come from
-Homebrew:
+or Homebrew (`brew install qt`). Releases ship the Qt version in
+`packaging/QT_VERSION.txt`; the online installer offers that exact version,
+while Homebrew offers only its current one. The remaining dependencies come
+from Homebrew:
 
 ```sh
 brew install pkg-config libsndfile flac mpg123 libebur128 taglib yaml-cpp
@@ -301,12 +303,16 @@ make BUILD_TYPE=Release # release build
 make help               # all targets and resolved settings
 ```
 
-Qt is located automatically: an explicit `QT_PREFIX`, then Homebrew, then
-the newest `~/Qt/6.x.x/macos` (macOS) or `~/Qt/6.x.x/gcc_64` (Linux),
-whichever actually contains `Qt6Config.cmake`. Override if needed:
+Qt is located automatically by `scripts/find-qt.sh`. An explicit
+`QT_PREFIX` is used as given. Otherwise the search takes the newest
+`~/Qt/X.Y.*` tree whose X.Y matches `packaging/QT_VERSION.txt`, then
+Homebrew, then the newest `~/Qt/6.x.x` tree of any version, with a note when
+its minor differs from the release's. The trees are `macos` on macOS and
+`gcc_64` on Linux, and only one that contains `Qt6Config.cmake` counts.
+Override if needed:
 
 ```sh
-make QT_PREFIX=$HOME/Qt/6.11.1/macos
+make QT_PREFIX=$HOME/Qt/6.11.3/macos
 make QT_PREFIX="$(brew --prefix qt)"
 ```
 
@@ -327,7 +333,7 @@ If CMake cannot find Qt, add its prefix under **Settings, Build, Execution,
 Deployment, CMake, CMake options**:
 
 ```
--DCMAKE_PREFIX_PATH=$HOME/Qt/6.11.1/macos
+-DCMAKE_PREFIX_PATH=$HOME/Qt/6.11.3/macos
 ```
 
 To work on the engine and run its tests, open `audio/` as a separate
@@ -341,7 +347,7 @@ The Makefile is a convenience, not a requirement:
 # Application (builds the engine too)
 cmake -S ui -B build/app \
       -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_PREFIX_PATH=$HOME/Qt/6.11.1/macos
+      -DCMAKE_PREFIX_PATH=$HOME/Qt/6.11.3/macos
 cmake --build build/app
 
 # Engine, CLI and unit tests, standalone
