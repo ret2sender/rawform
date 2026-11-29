@@ -28,9 +28,15 @@
 #     runtime branch to the minor of the Qt pin in packaging/QT_VERSION.txt.
 #   - The macOS job is the CI macos recipe plus `make BUILD_TYPE=Release
 #     RAWFORM_FFMPEG=on dmg`. This is the one CI exercise of the Makefile
-#     path (CI configures CMake directly): QT_PREFIX resolves through `brew
-#     --prefix qt`, gated on Qt6Config.cmake actually existing there, and
-#     macdeploy.sh finds macdeployqt under the same prefix. FFmpeg is
+#     path (CI configures CMake directly). Qt is the official build of
+#     exactly the version in packaging/QT_VERSION.txt, installed by a pinned
+#     aqtinstall rather than Homebrew's qt formula, which floats and has no
+#     versioned Qt 6 formula. The install adds qtimageformats, whose qwebp
+#     plugin decodes WebP cover art. Its prefix goes to make as QT_PREFIX,
+#     and macdeploy.sh finds macdeployqt under the same prefix. A check
+#     after the build fails when the bundled QtCore is not the pinned
+#     version, when anything in the bundle still points into Homebrew's qt,
+#     or when the WebP plugin is missing. FFmpeg is
 #     required rather than probed because the distributed build is
 #     documented as shipping the fallback; a detection miss fails here
 #     instead of producing a native-only image. macdeploy's final
@@ -40,7 +46,7 @@
 #     would be missing on a user's machine.
 #   - The macOS runner is pinned to a named image, not macos-latest, and
 #     the image's major version equals the CMAKE_OSX_DEPLOYMENT_TARGET in
-#     ui/CMakeLists.txt (15 today): the bundle's libraries are Homebrew
+#     ui/CMakeLists.txt (15 today): the bundle's non-Qt libraries are Homebrew
 #     bottles, which Homebrew builds against the macOS they were bottled
 #     on, so the dmg cannot run below the runner's macOS whatever the plist
 #     declares. The two numbers move together when the image retires; the
@@ -167,19 +173,64 @@ jobs:
           ref: refs/tags/${{ inputs.tag }}
 
       # Same dependency set as the CI macos job. FFmpeg is included on
-      # purpose: the distributed build ships the long-tail fallback.
+      # purpose: the distributed build ships the long-tail fallback. Qt is
+      # not a Homebrew package here; the next step installs it.
       - name: Install dependencies
         run: |
           brew update
-          brew install cmake ninja pkg-config qt \
+          brew install cmake ninja pkg-config \
             libsndfile flac mpg123 libebur128 taglib yaml-cpp ffmpeg
           cmake --version
 
-      # The Makefile resolves QT_PREFIX from Homebrew and forwards it to
-      # both CMake and macdeploy.sh. macdeploy's outside-the-bundle report
-      # prints at the end of this step's log; READ IT on the first run.
+      # Exactly the pinned Qt (header note). aqtinstall is pinned too, so a
+      # new aqtinstall release cannot change what lands here; a venv keeps
+      # pip off the runner's externally managed Python. No cache: a release
+      # downloads its Qt fresh.
+      - name: Install Qt (pinned)
+        run: |
+          QT_VERSION="$(tr -d '[:space:]' < packaging/QT_VERSION.txt)"
+          python3 -m venv "$RUNNER_TEMP/aqt-venv"
+          "$RUNNER_TEMP/aqt-venv/bin/pip" install aqtinstall==3.3.0
+          "$RUNNER_TEMP/aqt-venv/bin/aqt" install-qt mac desktop "$QT_VERSION" clang_64 \
+            -m qtimageformats -O "$RUNNER_TEMP/Qt"
+          echo "QT_VERSION=$QT_VERSION" >> "$GITHUB_ENV"
+          echo "QT_PREFIX=$RUNNER_TEMP/Qt/$QT_VERSION/macos" >> "$GITHUB_ENV"
+
+      # The Makefile forwards QT_PREFIX to both CMake and macdeploy.sh.
+      # macdeploy's outside-the-bundle report prints at the end of this
+      # step's log; READ IT on the first run.
       - name: Build release dmg
-        run: make -j"$(sysctl -n hw.ncpu)" BUILD_TYPE=Release RAWFORM_FFMPEG=on dmg
+        run: make -j"$(sysctl -n hw.ncpu)" BUILD_TYPE=Release RAWFORM_FFMPEG=on QT_PREFIX="$QT_PREFIX" dmg
+
+      # What macdeploy's reports cannot say: the bundled QtCore is the
+      # pinned version, nothing in the bundle still loads Homebrew's qt, and
+      # the WebP plugin made it in. The version comes from QtCore's own
+      # install-name line, which otool prints first after the file name.
+      - name: Check the bundled Qt
+        run: |
+          BUNDLE=build/app-release/rawform.app
+          CORE="$BUNDLE/Contents/Frameworks/QtCore.framework/Versions/A/QtCore"
+          status=0
+          id_line="$(otool -L "$CORE" | sed -n 2p)"
+          echo "QtCore:$id_line"
+          case "$id_line" in
+            *"current version $QT_VERSION)"*) ;;
+            *)
+              echo "error: the bundled QtCore is not Qt $QT_VERSION" >&2
+              status=1 ;;
+          esac
+          while IFS= read -r -d '' file; do
+            if otool -L "$file" 2>/dev/null |
+                grep -Eq '/opt/homebrew/(opt/qt/|Cellar/qt/|lib/Qt)'; then
+              echo "error: $file references Homebrew's qt" >&2
+              status=1
+            fi
+          done < <(find "$BUNDLE" -type f -print0)
+          if [ ! -f "$BUNDLE/Contents/PlugIns/imageformats/libqwebp.dylib" ]; then
+            echo "error: the WebP image plugin is missing from the bundle" >&2
+            status=1
+          fi
+          exit "$status"
 
       - name: Collect artifact
         run: |

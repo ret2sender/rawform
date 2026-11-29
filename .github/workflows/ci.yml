@@ -144,15 +144,37 @@ jobs:
       - name: Install dependencies
         run: |
           brew update
-          brew install cmake ninja pkg-config qt \
+          brew install cmake ninja pkg-config \
             libsndfile flac mpg123 libebur128 taglib yaml-cpp ffmpeg
           cmake --version
+
+      # Qt is the release's pinned build, installed the way the release dmg
+      # job installs it (see release.yml), so CI tests the Qt that ships.
+      # The cache key names everything that shapes the tree: the pin, the
+      # aqtinstall version and the add-on modules.
+      - name: Read the Qt pin
+        run: echo "QT_VERSION=$(tr -d '[:space:]' < packaging/QT_VERSION.txt)" >> "$GITHUB_ENV"
+
+      - name: Cache Qt
+        id: qt-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: qt-${{ env.QT_VERSION }}-aqt-3.3.0-imageformats-macos
+
+      - name: Install Qt (pinned)
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/aqt-venv"
+          "$RUNNER_TEMP/aqt-venv/bin/pip" install aqtinstall==3.3.0
+          "$RUNNER_TEMP/aqt-venv/bin/aqt" install-qt mac desktop "$QT_VERSION" clang_64 \
+            -m qtimageformats -O "$RUNNER_TEMP/Qt"
 
       - name: Configure app
         run: >
           cmake -S ui -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Debug
-          -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+          -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/$QT_VERSION/macos"
           -DRAWFORM_BUILD_TESTS=ON
 
       - name: Build app
