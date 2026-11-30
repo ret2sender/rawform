@@ -53,6 +53,11 @@ class QQuickWindow;
 /// title-bar double-click preference so QML can honor it (AppKit cannot act on
 /// a double-click the Qt content view receives).
 ///
+/// main.cpp calls this once, for the root window. A later call moves the styling
+/// to the window it is given: it first detaches the earlier call's styler (the
+/// observer that re-applies the styling), so the window styled before keeps its
+/// current look but no longer restores it after fullscreen or deminiaturize.
+///
 /// This function is a no-op on non-macOS platforms. In practice the build only
 /// compiles the implementation translation unit on macOS (see CMakeLists.txt),
 /// and main.cpp only calls it under `Q_OS_MACOS`, so the no-op branch is a

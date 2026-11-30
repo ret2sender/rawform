@@ -76,8 +76,8 @@
 #include <QString>
 
 /// Observer that owns the styling and keeps it applied across the window
-/// lifecycle events that reset a window's title bar. One instance is created per
-/// styled window in applyMacOSStyling() and lives for the app's lifetime.
+/// lifecycle events that reset a window's title bar. applyMacOSStyling() holds one
+/// instance per process; a later call detaches it before replacing it.
 ///
 /// Neither Qt pointer is owned, and neither window outlives this helper: Qt
 /// releases the NSWindow when the window closes, and main.cpp destroys the
@@ -328,14 +328,21 @@ void applyMacOSStyling(QQuickWindow* window) {
         return;
     }
 
-    // Create the observer, apply the styling once now, and keep the observer
-    // alive for the app's lifetime so it can re-apply on later transitions. The
-    // static strong reference is what keeps it alive: NSNotificationCenter does
-    // not retain observers, so without this the object would be reclaimed and
-    // the fullscreen-exit re-styling would silently stop working. This is a
-    // deliberate app-lifetime singleton, not a leak; its observation ends
-    // earlier, at detach.
+    // Create the observer, apply the styling once now, and keep the observer so
+    // it can re-apply on later transitions. There is one styler per process: an
+    // earlier call's styler is detached first, because the quit backstop below
+    // reaches only the styler the static holds when it fires. With ARC, the
+    // static's strong reference is what keeps the styler alive
+    // (NSNotificationCenter does not retain observers), and the reassignment
+    // releases the detached one. Without ARC (the build's setting), the alloc
+    // reference keeps the styler alive until exit, and a replaced styler stays
+    // allocated, detached. Either way its observation ends earlier, at detach.
     static RawformWindowStyler* s_styler = nil;
+    if (s_styler) {
+        qDebug().noquote()
+            << "applyMacOSStyling: detaching the styler of an earlier call";
+        [s_styler detach];
+    }
     s_styler = [[RawformWindowStyler alloc] initWithQuickWindow:window
                                                        nsWindow:nsWindow];
     [s_styler applyTitleBarStyling];
@@ -344,7 +351,8 @@ void applyMacOSStyling(QQuickWindow* window) {
     // The backstop for a window torn down without a close notification:
     // aboutToQuit is emitted on the main thread before exec() returns, while
     // main.cpp still owns the window. The window is the connection's context,
-    // so the connection goes with it.
+    // so the connection goes with it. The lambda reads the static when the
+    // signal fires, so every call's connection detaches the current styler.
     QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit,
                      window, [] { [s_styler detach]; });
 
