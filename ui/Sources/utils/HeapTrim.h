@@ -38,9 +38,10 @@
 // Properties window: +30 MB over the first 20, +16 MB over the next 20, with
 // the QML heap ruled out by QV4_MM_AGGRESSIVE_GC and the per-track models
 // ruled out by a 1-track control). malloc_trim walks every arena and
-// releases its completely free pages, mid-heap included, in a few ms; the
-// same call TrackScanner makes once per completed scan, through
-// releaseFreeHeap, for the same reason.
+// releases its completely free pages, mid-heap included, in at most about a
+// millisecond (measured: 0 to 1 ms per trim, after a 50-track Properties window
+// closes and after a 15k-track scan); the same call TrackScanner makes once per
+// completed scan, through releaseFreeHeap, for the same reason.
 //
 // Deferred, not inline: destroy() is a deferred delete, and the window's
 // render thread is stopped and its scene graph freed inside that delete, so

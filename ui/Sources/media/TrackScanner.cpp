@@ -353,11 +353,9 @@ void TrackScanner::onScanFinished() {
     // and the rest of each parse, are carved from one glibc arena per worker
     // thread, and nothing hands those mid-heap pages back on its own.
     // malloc_trim walks every arena and releases its completely free pages
-    // (measured over a scan of 15k tracks: ~8 MB in under 1 ms). That is the
-    // arena residue, not all of the scan's cost: ten seconds later RSS still
-    // sits ~12 MB above a cache load of the same playlist. Once per completed
-    // request chain (not per queued handoff), on the GUI thread, with the pool
-    // idle. The macOS allocator has no such residue and no such call.
+    // (measured over a scan of 15k tracks: ~8 MB in under 1 ms). Once per
+    // completed request chain (not per queued handoff), on the GUI thread, with
+    // the pool idle. The macOS allocator has no such residue and no such call.
     releaseFreeHeap("scan");
 #endif
 }
