@@ -711,7 +711,7 @@ std::optional<T> readProperty(AudioObjectID obj, const AudioObjectPropertyAddres
 }
 
 // The device's gain controls as the HAL reports them now; each is empty when
-// the device has no such control.
+// the device has no such control or it fails to read.
 struct DeviceGain {
     std::optional<Float32> volume;
     std::optional<Float32> balance;
@@ -734,11 +734,17 @@ OutputAlterations gainAlterations(const DeviceGain& gain) {
     return altered ? toMask(OutputAlteration::SystemGain) : OutputAlterations{0};
 }
 
-// The getter's line for a gain fact: the controls the device has, and whether
-// they alter the samples.
-void logDeviceGain(ILogOutput* out, const DeviceGain& gain, OutputAlterations mask) {
-    const char* verdict = (mask != 0) ? "alters the samples" : "samples untouched";
-    if (!gain.volume && !gain.balance && !gain.mute) {
+// The getter's line for a gain fact: each control the device has, by its value
+// or as unreadable, and whether they alter the samples. The claim treats a
+// control that fails to read like an absent one; the line tells them apart,
+// asking the device about a missing value only here, when the fact changed.
+void logDeviceGain(ILogOutput* out, AudioDeviceID dev, const DeviceGain& gain,
+                   OutputAlterations mask) {
+    const char* verdict    = (mask != 0) ? "alters the samples" : "samples untouched";
+    const bool  hasVolume  = gain.volume || AudioObjectHasProperty(dev, &kVolumeAddr);
+    const bool  hasBalance = gain.balance || AudioObjectHasProperty(dev, &kBalanceAddr);
+    const bool  hasMute    = gain.mute || AudioObjectHasProperty(dev, &kMuteAddr);
+    if (!hasVolume && !hasBalance && !hasMute) {
         sinkLog(out, "CoreAudioSink: no system volume or mute control: %s", verdict);
         return;
     }
@@ -755,15 +761,19 @@ void logDeviceGain(ILogOutput* out, const DeviceGain& gain, OutputAlterations ma
                       static_cast<double>(*gain.volume));
         add(buf);
     } else {
-        add("no system volume");
+        add(hasVolume ? "system volume unreadable" : "no system volume");
     }
     if (gain.balance) {
         std::snprintf(buf, sizeof(buf), "balance %.2f",
                       static_cast<double>(*gain.balance));
         add(buf);
+    } else if (hasBalance) {
+        add("balance unreadable");
     }
     if (gain.mute) {
         add(*gain.mute != 0 ? "muted" : "unmuted");
+    } else if (hasMute) {
+        add("mute unreadable");
     }
     sinkLog(out, "CoreAudioSink: %s: %s", controls.c_str(), verdict);
 }
@@ -2039,7 +2049,7 @@ OutputAlterations CoreAudioSink::outputAlterations() const {
     const OutputAlterations mask = gainAlterations(gain);
     if (m_impl->reportedGain != mask) {
         m_impl->reportedGain = mask;
-        logDeviceGain(m_impl->logOut, gain, mask);
+        logDeviceGain(m_impl->logOut, m_impl->device, gain, mask);
     }
     return mask;
 }
