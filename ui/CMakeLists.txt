@@ -553,8 +553,8 @@ qt_add_qml_module(rawform
         # :/qt/qml/com/rawform/app/Sources/icons/app/rawform.svg and
         # main.cpp's load path must match that prefix exactly.
         Sources/icons/app/rawform.svg
-        Sources/images/rawform_logo.png
-        Sources/images/rawform_logo_simple.png
+        Sources/images/rawform_logo.svg
+        Sources/images/rawform_logo_simple.svg
 )
 
 # ---------------------------------------------------------------------------

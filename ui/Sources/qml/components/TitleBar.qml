@@ -106,9 +106,11 @@ Item {
             }
         }
 
-        Image {
+        AppIcon {
             id: rawformLogo
-            source: "../../images/rawform_logo.png"
+            source: "../../images/rawform_logo.svg"
+            iconWidth: 122
+            iconHeight: 29
             Layout.topMargin: -10
         }
 

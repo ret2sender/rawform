@@ -160,22 +160,15 @@ Window {
                     anchors.centerIn: parent
                     spacing: 0
 
-                    // The square logo. A plain Image, deliberately NOT AppIcon:
-                    // AppIcon sets sourceSize, which is the right call for SVG
-                    // (rasterize at logical size x devicePixelRatio) but wrong
-                    // for a raster asset; it would decode the 512 px PNG down
-                    // to 160 px once and then upscale on high-DPI screens,
-                    // blurring it. Loading at native size and letting the
-                    // scenegraph scale down keeps it crisp at any ratio up to
-                    // 3.2x (512 / 160).
-                    Image {
+                    // The square logo, through AppIcon: its sourceSize makes Qt
+                    // rasterize the SVG at 160 px x devicePixelRatio, so it stays
+                    // crisp at any scale factor with no scenegraph resampling.
+                    AppIcon {
                         Layout.alignment: Qt.AlignHCenter
                         Layout.preferredWidth: 160
                         Layout.preferredHeight: 160
-                        source: "../../images/rawform_logo_simple.png"
-                        fillMode: Image.PreserveAspectFit
-                        smooth: true
-                        mipmap: true
+                        source: "../../images/rawform_logo_simple.svg"
+                        iconSize: 160
                     }
 
                     // Version line. Clicking copies the full build info, handy
