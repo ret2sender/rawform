@@ -1,4 +1,4 @@
-![](docs/images/rawform_logo.png)
+<img src="ui/Sources/images/rawform_logo.svg" alt="rawform" width="250">
 
 [![CI](https://github.com/ret2sender/rawform/actions/workflows/ci.yml/badge.svg)](https://github.com/ret2sender/rawform/actions/workflows/ci.yml)
 
