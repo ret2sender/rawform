@@ -303,10 +303,9 @@ struct PipeWireSinkImpl {
     // resample the last mile BELOW the graph clock. The watch closes that gap:
     // a bound proxy on the resolved TARGET NODE with a Format param
     // subscription, so the driver's realized format is a live fact.
-    // driverFormatRate is that fact (atomic, though every access also holds
-    // the loop lock); everything else is loop-lock-guarded plain state (the
-    // handler runs with the lock held during dispatch, the engine entry points
-    // take it).
+    // driverFormatRate is that fact. Everything here is loop-lock-guarded
+    // plain state (the handler runs with the lock held during dispatch, the
+    // engine entry points take it).
     //
     // watchArmed gates EMISSION, not collection: open()/reconfigure() keep it
     // false through their own commanded transitions (a reclock makes the
@@ -322,15 +321,16 @@ struct PipeWireSinkImpl {
     std::uint32_t   driverWatchNodeId  = 0;
     bool            watchArmed         = false;
     std::uint32_t   driverCertRate     = 0;
-    std::atomic<std::uint32_t> driverFormatRate{0};
+    std::uint32_t   driverFormatRate   = 0;
 
     // ----- output-alteration facts (see the file header) ---------------------
     // The software gain state of each node that can multiply our samples: the
     // target node (its Props, on the watch proxy above) and our own stream
     // node (the stream's controls). Loop-lock-guarded plain state, folded into
     // `alterations`, the published mask the engine reads locklessly;
-    // driverDepthBits is the target node's Format depth, same discipline as
-    // driverFormatRate. Both atomics reset with the watch.
+    // driverDepthBits is the target node's Format depth, written under the
+    // lock like the watch's facts but atomic because realizedDepthBits()
+    // reads it without the lock; it resets with the watch.
     // channelOffUnity and masterOffUnity are only ever set on the stream
     // node; the file header says why the target node reads softVolumes alone.
     struct SoftGain {
@@ -1103,7 +1103,7 @@ void onDriverFormatParam(void* data, int /*seq*/, std::uint32_t id,
     if (spa_format_audio_raw_parse(param, &info) < 0 || info.rate == 0) {
         return;
     }
-    impl->driverFormatRate.store(info.rate, std::memory_order_relaxed);
+    impl->driverFormatRate = info.rate;
 
     // The realized depth travels with the same Format. A change while open is
     // a nudge for the engine to re-read it (the engine reads it itself at the
@@ -1165,7 +1165,7 @@ void disarmDriverFormatWatchLocked(PipeWireSinkImpl* impl) {
     }
     impl->watchArmed     = false;
     impl->driverCertRate = 0;
-    impl->driverFormatRate.store(0, std::memory_order_relaxed);
+    impl->driverFormatRate = 0;
     impl->driverDepthBits.store(0, std::memory_order_relaxed);
     // The target's gain facts die with the proxy that delivered them. Not
     // published here: a re-arm's Props delivery republishes against the new
@@ -1515,9 +1515,8 @@ void reconcileDriverFormat(PipeWireSinkImpl* impl, std::uint32_t graphRate) {
     pw_thread_loop_lock(impl->loop);
     impl->watchArmed     = impl->driverWatchBound;
     impl->driverCertRate = 0;
-    const std::uint32_t driver =
-        impl->driverFormatRate.load(std::memory_order_relaxed);
-    ISinkEventListener* ev = impl->events;
+    const std::uint32_t driver = impl->driverFormatRate;
+    ISinkEventListener* ev     = impl->events;
     const bool certify = impl->driverWatchBound && ev != nullptr &&
                          driver != 0 && graphRate != 0 && driver != graphRate;
     if (certify) {
