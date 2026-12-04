@@ -94,6 +94,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   (Audio MIDI Setup, Configure Speakers), so each channel plays on the output
   configured for its speaker; a 4.0 track's rear center no longer plays on the
   LFE output.
+- macOS: with Apple's 7.1 or 7.1.4 speaker configuration (Audio MIDI Setup,
+  Configure Speakers), a 7.1 track no longer plays its side and rear pairs
+  swapped, and a 7.1.4 track's top rear speakers play on their own outputs. A
+  track whose only surround pair the configuration does not name plays it on
+  the configuration's other surround pair, not on other outputs or none.
 - ReplayGain scans weigh each channel of a multichannel file by its speaker,
   as BS.1770 does: the LFE no longer counts, and side, height and
   front-of-center speakers do. Rescanning a multichannel file may change its

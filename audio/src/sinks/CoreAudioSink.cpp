@@ -155,6 +155,7 @@
 #error "CoreAudioSink.cpp is macOS-only; CMake should compile it under if(APPLE) only."
 #endif
 
+#include "AppleChannelLayouts.h"
 #include "ChannelPositions.h"
 #include "rawform/audio/IAudioSink.h"
 #include "rawform/audio/RateManager.h"
@@ -374,48 +375,36 @@ AudioStreamBasicDescription buildAsbd(const AudioFormat& sourceFormat) {
     return asbd;
 }
 
-// The CoreAudio label for a table entry (ChannelPositions.h).
-AudioChannelLabel labelFor(ChannelPosition p) {
-    switch (p) {
-        case ChannelPosition::Mono:        return kAudioChannelLabel_Mono;
-        case ChannelPosition::FrontLeft:   return kAudioChannelLabel_Left;
-        case ChannelPosition::FrontRight:  return kAudioChannelLabel_Right;
-        case ChannelPosition::FrontCenter: return kAudioChannelLabel_Center;
-        case ChannelPosition::Lfe:         return kAudioChannelLabel_LFEScreen;
-        case ChannelPosition::BackLeft:    return kAudioChannelLabel_LeftSurround;
-        case ChannelPosition::BackRight:   return kAudioChannelLabel_RightSurround;
-        case ChannelPosition::BackCenter:  return kAudioChannelLabel_CenterSurround;
-        case ChannelPosition::SideLeft:    return kAudioChannelLabel_LeftSurroundDirect;
-        case ChannelPosition::SideRight:   return kAudioChannelLabel_RightSurroundDirect;
-        case ChannelPosition::FrontLeftOfCenter:  return kAudioChannelLabel_LeftCenter;
-        case ChannelPosition::FrontRightOfCenter: return kAudioChannelLabel_RightCenter;
-        case ChannelPosition::TopCenter:
-            return kAudioChannelLabel_TopCenterSurround;
-        case ChannelPosition::TopFrontLeft:
-            return kAudioChannelLabel_VerticalHeightLeft;
-        case ChannelPosition::TopFrontCenter:
-            return kAudioChannelLabel_VerticalHeightCenter;
-        case ChannelPosition::TopFrontRight:
-            return kAudioChannelLabel_VerticalHeightRight;
-        case ChannelPosition::TopBackLeft:        return kAudioChannelLabel_TopBackLeft;
-        case ChannelPosition::TopBackCenter:
-            return kAudioChannelLabel_TopBackCenter;
-        case ChannelPosition::TopBackRight:       return kAudioChannelLabel_TopBackRight;
-    }
-    return kAudioChannelLabel_Unknown;
-}
-
-// The table position a device channel's label names, nullopt for any other
-// label. It inverts labelFor, so the label table lives in one place; macOS's
-// alternate names for a speaker (LeftTopRear beside TopBackLeft) are not equal.
-std::optional<ChannelPosition> positionForLabel(AudioChannelLabel label) {
-    for (const ChannelPosition p : detail::kMaskOrder) {
-        if (labelFor(p) == label) {
-            return p;
-        }
-    }
-    return std::nullopt;
-}
+// AppleChannelLayouts.h spells CoreAudio's labels without the CoreAudio headers,
+// so the decoders read them on every platform; the sink holds that table to the
+// SDK's values, since the labels it declares and reads come from it.
+static_assert(kAppleLabelLeft == kAudioChannelLabel_Left);
+static_assert(kAppleLabelRight == kAudioChannelLabel_Right);
+static_assert(kAppleLabelCenter == kAudioChannelLabel_Center);
+static_assert(kAppleLabelLFEScreen == kAudioChannelLabel_LFEScreen);
+static_assert(kAppleLabelLeftSurround == kAudioChannelLabel_LeftSurround);
+static_assert(kAppleLabelRightSurround == kAudioChannelLabel_RightSurround);
+static_assert(kAppleLabelLeftCenter == kAudioChannelLabel_LeftCenter);
+static_assert(kAppleLabelRightCenter == kAudioChannelLabel_RightCenter);
+static_assert(kAppleLabelCenterSurround == kAudioChannelLabel_CenterSurround);
+static_assert(kAppleLabelLeftSurroundDirect == kAudioChannelLabel_LeftSurroundDirect);
+static_assert(kAppleLabelRightSurroundDirect == kAudioChannelLabel_RightSurroundDirect);
+static_assert(kAppleLabelTopCenterSurround == kAudioChannelLabel_TopCenterSurround);
+static_assert(kAppleLabelVerticalHeightLeft == kAudioChannelLabel_VerticalHeightLeft);
+static_assert(kAppleLabelVerticalHeightCenter == kAudioChannelLabel_VerticalHeightCenter);
+static_assert(kAppleLabelVerticalHeightRight == kAudioChannelLabel_VerticalHeightRight);
+static_assert(kAppleLabelTopBackLeft == kAudioChannelLabel_TopBackLeft);
+static_assert(kAppleLabelTopBackCenter == kAudioChannelLabel_TopBackCenter);
+static_assert(kAppleLabelTopBackRight == kAudioChannelLabel_TopBackRight);
+static_assert(kAppleLabelRearSurroundLeft == kAudioChannelLabel_RearSurroundLeft);
+static_assert(kAppleLabelRearSurroundRight == kAudioChannelLabel_RearSurroundRight);
+static_assert(kAppleLabelMono == kAudioChannelLabel_Mono);
+static_assert(kAppleLabelLeftTopRear == kAudioChannelLabel_LeftTopRear);
+static_assert(kAppleLabelCenterTopRear == kAudioChannelLabel_CenterTopRear);
+static_assert(kAppleLabelRightTopRear == kAudioChannelLabel_RightTopRear);
+static_assert(kAppleLabelLeftSideSurround == kAudioChannelLabel_LeftSideSurround);
+static_assert(kAppleLabelRightSideSurround == kAudioChannelLabel_RightSideSurround);
+static_assert(kAppleLabelUnknown == kAudioChannelLabel_Unknown);
 
 // The labels of a variable-length AudioChannelLayout, bounded by the bytes the
 // storage actually holds.
@@ -454,11 +443,14 @@ std::vector<unsigned char> expandedLayout(AudioFormatPropertyID property,
 
 // What the device's speaker configuration (its preferred channel layout, which
 // Audio MIDI Setup's Configure Speakers edits) names on each of its first
-// `channels` output channels, as table positions. A channel it leaves unnamed or
-// names outside the table is nullopt, and so is every channel when the device
-// reports no configuration.
-std::vector<std::optional<ChannelPosition>> deviceSpeakers(AudioDeviceID dev,
-                                                           UInt32        channels) {
+// `channels` output channels, as table positions read for the `source` it is about
+// to play (appleDevicePositions): Apple's 7.1 names its side pair LeftSurround and
+// RightSurround, the labels a 5.1 gives its only surround pair, so which speakers
+// those outputs are depends on the source. A channel it leaves unnamed or names
+// outside the table is nullopt, and so is every channel when the device reports no
+// configuration.
+std::vector<std::optional<ChannelPosition>> deviceSpeakers(
+    AudioDeviceID dev, UInt32 channels, const ChannelPositionList& source) {
     std::vector<std::optional<ChannelPosition>> speakers(channels);
     const AudioObjectPropertyAddress addr{kAudioDevicePropertyPreferredChannelLayout,
                                           kAudioObjectPropertyScopeOutput,
@@ -482,10 +474,10 @@ std::vector<std::optional<ChannelPosition>> deviceSpeakers(AudioDeviceID dev,
     } else if (tag != kAudioChannelLayoutTag_UseChannelDescriptions) {
         storage = expandedLayout(kAudioFormatProperty_ChannelLayoutForTag, tag);
     }
+    // The whole label list, so a pair the configuration names past `channels`
+    // still decides how the pairs within it read.
     const std::vector<AudioChannelLabel> labels = descriptionLabels(storage);
-    for (std::size_t d = 0; d < speakers.size() && d < labels.size(); ++d) {
-        speakers[d] = positionForLabel(labels[d]);
-    }
+    appleDevicePositions(labels, source, speakers);
     return speakers;
 }
 
@@ -496,9 +488,11 @@ std::vector<std::optional<ChannelPosition>> deviceSpeakers(AudioDeviceID dev,
 // channel map (device channel -> input channel, -1 for silence). The AUHAL routes
 // by the map, not by the declared layout, so for three or more positioned
 // channels the map comes from the device's speaker configuration (routeToDevice):
-// each speaker goes to the device channel configured for it, and a speaker the
-// configuration does not name keeps its own channel number while that channel is
-// free. Mono goes to the first two device channels so it reaches both speakers.
+// each speaker goes to the device channel configured for it, a source's only
+// surround pair takes the configuration's other surround pair when it names that
+// one alone, and any other speaker the configuration does not name keeps its own
+// channel number while that channel is free. Mono goes to the first two device
+// channels so it reaches both speakers.
 // Stereo keeps the identity, and so does a stream the table cannot position (more
 // than 8 channels with no speakers named, or more than 18), which also gets no
 // layout. The AUHAL does not downmix, so a source with more channels than the
@@ -517,7 +511,7 @@ void applyChannelLayout(AudioUnit unit, AudioDeviceID dev,
         layout->mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions;
         layout->mNumberChannelDescriptions = static_cast<UInt32>(positions.size());
         for (std::size_t i = 0; i < positions.size(); ++i) {
-            layout->mChannelDescriptions[i].mChannelLabel = labelFor(positions[i]);
+            layout->mChannelDescriptions[i].mChannelLabel = appleLabelFor(positions[i]);
             layout->mChannelDescriptions[i].mChannelFlags = kAudioChannelFlags_AllOff;
         }
         osOk(AudioUnitSetProperty(unit, kAudioUnitProperty_AudioChannelLayout,
@@ -532,7 +526,7 @@ void applyChannelLayout(AudioUnit unit, AudioDeviceID dev,
     }
     std::vector<SInt32> map(deviceChannels, -1);
     if (positions.size() >= 3) {
-        routeToDevice(positions, deviceSpeakers(dev, deviceChannels), map);
+        routeToDevice(positions, deviceSpeakers(dev, deviceChannels, positions), map);
     } else {
         for (UInt32 d = 0; d < deviceChannels; ++d) {
             if (sourceFormat.channels == 1) {

@@ -1337,6 +1337,7 @@ constexpr std::uint32_t kLabelRightSurround        = 6;
 constexpr std::uint32_t kLabelLeftCenter           = 7;
 constexpr std::uint32_t kLabelRightCenter          = 8;
 constexpr std::uint32_t kLabelCenterSurround       = 9;
+constexpr std::uint32_t kLabelLeftSurroundDirect   = 10;
 constexpr std::uint32_t kLabelTopCenterSurround    = 12;
 constexpr std::uint32_t kLabelVerticalHeightLeft   = 13;
 constexpr std::uint32_t kLabelVerticalHeightCenter = 14;
@@ -1387,7 +1388,8 @@ bool appleLabelsRead(std::initializer_list<std::uint32_t>                  label
 // Apple's label vocabulary: labels 1 to 18 in WAVE bit order, the surround pair
 // read by the whole layout (the side pair beside a rear surround, the back pair
 // otherwise, including beside a center surround), Apple's other names for the
-// table's speakers, and labels that name none of them.
+// table's speakers, labels that name none of them, and the labels a sink declares
+// (WAVE's back pair as LeftSurround, its side pair as LeftSurroundDirect).
 void checkAppleLabels() {
     using P = ChannelPosition;
     for (std::uint32_t label = 1; label <= 18; ++label) {
@@ -1428,6 +1430,9 @@ void checkAppleLabels() {
     CHECK(appleLabelsRead(
         {kLabelLeftWide, kLabelLeftTopMiddle, kLabelLeftBackSurround, kLabelUnknown},
         {std::nullopt, std::nullopt, std::nullopt, std::nullopt}));
+    CHECK(rawform::audio::appleLabelFor(P::BackLeft) == kLabelLeftSurround);
+    CHECK(rawform::audio::appleLabelFor(P::SideLeft) == kLabelLeftSurroundDirect);
+    CHECK(rawform::audio::appleLabelFor(P::TopBackLeft) == kLabelTopBackLeft);
 }
 
 // Whether a device's labels, one per device channel, read as want for a source of

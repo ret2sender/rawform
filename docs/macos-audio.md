@@ -73,7 +73,14 @@ Channel layouts: mono reaches both speakers. A source with three or more
 channels follows the device's speaker configuration (Audio MIDI Setup,
 Configure Speakers): each channel plays on the output configured for its
 speaker, so a 4.0 track's back center reaches the back center speaker, not
-the LFE. A speaker the configuration does not name keeps its channel number.
+the LFE. Apple's 7.1 configuration calls its side speakers Ls and Rs and its
+rear speakers Rls and Rrs: a 7.1 track plays its side pair on Ls and Rs and
+its rear pair on Rls and Rrs, and a 5.1 track plays its surround pair on Ls
+and Rs, the sides. The 7.1.4 configuration's top rear speakers (Ltr and Rtr)
+play a track's top back pair. A track whose only surround pair the
+configuration does not name plays it on the configuration's other surround
+pair: a 5.1 track with side surrounds plays them on a 5.1 configuration's Ls
+and Rs. A speaker the configuration does not name keeps its channel number.
 A source with more channels than the device (a 5.1 track on a stereo device)
 plays only what the device has outputs for, the front pair on a stereo
 device; the AUHAL does not downmix, and rawform does not add a mixer stage on

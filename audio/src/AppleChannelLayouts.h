@@ -91,6 +91,9 @@ inline constexpr std::uint32_t kAppleLabelRightTopRear         = 54;
 inline constexpr std::uint32_t kAppleLabelLeftSideSurround     = 55;
 inline constexpr std::uint32_t kAppleLabelRightSideSurround    = 56;
 
+/// CoreAudio's label for a channel with no known use.
+inline constexpr std::uint32_t kAppleLabelUnknown = 0xFFFFFFFFu;
+
 /// The position one label names, read alone, so LeftSurround and RightSurround
 /// are the back pair. The Atmos top rear labels are the top back pair, the
 /// only top rear speakers a mask can name. nullopt for a label that names none
@@ -130,6 +133,43 @@ appleLabelPosition(std::uint32_t label) noexcept {
         default:                              return std::nullopt;
     }
 }
+
+/// The label a sink declares for a position: Apple's name for its WAVE speaker,
+/// so the back pair is LeftSurround and RightSurround, as a 5.1 names its
+/// surround pair, and the side pair LeftSurroundDirect and RightSurroundDirect.
+[[nodiscard]] constexpr std::uint32_t appleLabelFor(ChannelPosition p) noexcept {
+    using P = ChannelPosition;
+    switch (p) {
+        case P::Mono:               return kAppleLabelMono;
+        case P::FrontLeft:          return kAppleLabelLeft;
+        case P::FrontRight:         return kAppleLabelRight;
+        case P::FrontCenter:        return kAppleLabelCenter;
+        case P::Lfe:                return kAppleLabelLFEScreen;
+        case P::BackLeft:           return kAppleLabelLeftSurround;
+        case P::BackRight:          return kAppleLabelRightSurround;
+        case P::BackCenter:         return kAppleLabelCenterSurround;
+        case P::SideLeft:           return kAppleLabelLeftSurroundDirect;
+        case P::SideRight:          return kAppleLabelRightSurroundDirect;
+        case P::FrontLeftOfCenter:  return kAppleLabelLeftCenter;
+        case P::FrontRightOfCenter: return kAppleLabelRightCenter;
+        case P::TopCenter:          return kAppleLabelTopCenterSurround;
+        case P::TopFrontLeft:       return kAppleLabelVerticalHeightLeft;
+        case P::TopFrontCenter:     return kAppleLabelVerticalHeightCenter;
+        case P::TopFrontRight:      return kAppleLabelVerticalHeightRight;
+        case P::TopBackLeft:        return kAppleLabelTopBackLeft;
+        case P::TopBackCenter:      return kAppleLabelTopBackCenter;
+        case P::TopBackRight:       return kAppleLabelTopBackRight;
+    }
+    return kAppleLabelUnknown;
+}
+
+static_assert(std::ranges::all_of(detail::kMaskOrder,
+                                  [](ChannelPosition p) {
+                                      return appleLabelPosition(appleLabelFor(p)) == p;
+                                  }) &&
+                  appleLabelPosition(appleLabelFor(ChannelPosition::Mono)) ==
+                      ChannelPosition::Mono,
+              "every label a sink declares reads back as its own position");
 
 /// The positions of a layout that names one label per channel, in stream order:
 /// positions[i] for labels[i], over the shorter of the two. In a layout that
