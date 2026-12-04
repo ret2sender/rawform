@@ -30,12 +30,20 @@
 #   - with the device's speakers set to the layout's own speakers in reverse
 #     order. A channel that follows its label and one that keeps its index then
 #     land on different device channels, which tells the two behaviors apart.
+# Some layouts also run on speaker configurations macOS itself uses, Apple's 7.1
+# and Dolby Atmos 7.1.4, as given and in reverse order. These name their side
+# pair LeftSurround and RightSurround beside a rear surround pair, and their top
+# rear speakers by Apple's own labels.
 #
-# A source speaker the device labels must arrive on the device channel with that
-# label; one the device does not label must arrive on the device channel with its
-# own index; every other channel must be silent. A run also fails when the sink
-# reports that declaring the layout or the channel map failed. The device's rate
-# and speaker configuration are restored at exit.
+# The expected routing is CoreAudioSink's. The device's labels read as
+# AppleChannelLayouts.h reads them for the source (appleDevicePositions); a source
+# speaker the device names exactly once must arrive on that channel; a source's
+# only surround pair, back or side, that the device names neither speaker of must
+# arrive on the device's other surround pair; any other speaker must arrive on the
+# channel with its own index while that channel is free; every other channel must
+# be silent. A run also fails when the sink reports that declaring the layout or
+# the channel map failed. The device's rate and speaker configuration are
+# restored at exit.
 #
 # Usage (from the repository root, macOS):
 #   python3 scripts/macos-loopback-layouts.py                  # every layout
@@ -106,12 +114,42 @@ SPEAKER_BY_LABEL = {s.label: name for name, s in SPEAKERS.items()}
 LABEL_UNKNOWN = 0xFFFFFFFF
 LABEL_DISCRETE_BASE = 1 << 16
 
+# Apple's other labels for speakers in the table, by their short names: the rear
+# surround pair, the top rear speakers and the side surround pair.
+APPLE_LABELS = {
+    33: ("Rls", "BL"),
+    34: ("Rrs", "BR"),
+    52: ("Ltr", "TBL"),
+    53: ("Ctr", "TBC"),
+    54: ("Rtr", "TBR"),
+    55: ("Lss", "SL"),
+    56: ("Rss", "SR"),
+}
+LABEL_LEFT_SURROUND = 5
+LABEL_RIGHT_SURROUND = 6
+REAR_SURROUND_LABELS = (33, 34)
+BACK_PAIR = ("BL", "BR")
+SIDE_PAIR = ("SL", "SR")
+
 LAYOUTS = [
     ("4.0", 0x107),
     ("5.1", 0x3F),
+    ("7.1", 0x63F),
     ("7.1(wide)", 0xFF),
     ("5.1.2(back)", 0x503F),
     ("7.1.4", 0x2D63F),
+]
+
+# Speaker configurations in Apple's own labels, each with the layouts that play on
+# it: CoreAudioBaseTypes.h's MPEG_7_1_C, the labels Audio MIDI Setup's 7.1 writes;
+# Atmos_7_1_4; and what Audio MIDI Setup's 7.1.4 writes on a 16-channel device,
+# whose height speakers sit on channels 11 to 14 behind two unlabeled ones.
+U = LABEL_UNKNOWN
+DEVICE_CONFIGS = [
+    ("Apple 7.1", [1, 2, 3, 4, 5, 6, 33, 34], ["5.1", "7.1"]),
+    ("Atmos 7.1.4", [1, 2, 3, 4, 5, 6, 33, 34, 13, 15, 52, 54], ["7.1.4"]),
+    ("Audio MIDI Setup 7.1.4", [1, 2, 3, 4, 5, 6, 33, 34, U, U, 13, 15, 52, 54],
+     ["7.1.4"]),
 ]
 
 PCM_GUID = bytes.fromhex("0100000000001000800000aa00389b71")
@@ -251,23 +289,70 @@ def classify(x, rate):
     return n1
 
 
+def label_position(label):
+    """The speaker one label names read alone, None for a label outside the table."""
+    if label in SPEAKER_BY_LABEL:
+        return SPEAKER_BY_LABEL[label]
+    if label in APPLE_LABELS:
+        return APPLE_LABELS[label][1]
+    return None
+
+
+def device_positions(labels, names):
+    """The speaker each device label names for a source with speakers names, as
+    appleDevicePositions reads it. LeftSurround and RightSurround are the side pair
+    for a source with both surround pairs on a device that also names a rear
+    surround; for any other source they are the back pair, and the rear surround
+    labels then name nothing."""
+    both = all(name in names for name in BACK_PAIR + SIDE_PAIR)
+    rears = any(label in REAR_SURROUND_LABELS for label in labels)
+    surround = any(label in (LABEL_LEFT_SURROUND, LABEL_RIGHT_SURROUND)
+                   for label in labels)
+    positions = []
+    for label in labels:
+        if both and rears and label == LABEL_LEFT_SURROUND:
+            positions.append("SL")
+        elif both and rears and label == LABEL_RIGHT_SURROUND:
+            positions.append("SR")
+        elif not both and surround and label in REAR_SURROUND_LABELS:
+            positions.append(None)
+        else:
+            positions.append(label_position(label))
+    return positions
+
+
 def expected_channels(names, labels, channels):
-    """The speaker expected on each device channel (None: silence), and conflicts."""
-    by_label = {}
-    for ch, label in enumerate(labels[:channels]):
-        by_label.setdefault(label, []).append(ch)
+    """The speaker expected on each device channel (None: silence), routed as
+    routeToDevice routes it: a speaker the device names exactly once goes there; a
+    source's only surround pair that the device names neither speaker of takes the
+    device's other pair; any other speaker keeps its own index while that channel
+    is free."""
+    device = device_positions(labels, names)[:channels]
+
+    def named_once(name):
+        hits = [ch for ch, position in enumerate(device) if position == name]
+        return hits[0] if len(hits) == 1 else None
+
     expected = [None] * channels
-    conflicts = []
-    for index, name in enumerate(names):
-        hits = by_label.get(SPEAKERS[name].label, [])
-        target = hits[0] if len(hits) == 1 else index
-        if target >= channels:
+    placed = set()
+    for name in names:
+        ch = named_once(name)
+        if ch is not None:
+            expected[ch] = name
+            placed.add(name)
+    for pair, other in ((BACK_PAIR, SIDE_PAIR), (SIDE_PAIR, BACK_PAIR)):
+        lone = all(n in names for n in pair) and not any(n in names for n in other)
+        if not lone or placed & set(pair):
             continue
-        if expected[target] is not None:
-            conflicts.append(f"the device configuration sends {expected[target]} and "
-                             f"{name} to channel {target + 1}")
-        expected[target] = name
-    return expected, conflicts
+        targets = [named_once(n) for n in other]
+        if None not in targets and all(expected[ch] is None for ch in targets):
+            for name, ch in zip(pair, targets):
+                expected[ch] = name
+                placed.add(name)
+    for index, name in enumerate(names):
+        if name not in placed and index < channels and expected[index] is None:
+            expected[index] = name
+    return expected
 
 
 def analyze(capture, names, labels):
@@ -282,10 +367,10 @@ def analyze(capture, names, labels):
         x = samples[start * channels + ch:(start + length) * channels:channels]
         found.append(classify(x, rate))
     labels = list(labels) + [LABEL_UNKNOWN] * max(0, channels - len(labels))
-    expected, conflicts = expected_channels(names, labels, channels)
+    expected = expected_channels(names, labels, channels)
     rows = [(ch, labels[ch], expected[ch], found[ch]) for ch in range(channels)]
-    ok = not conflicts and expected == found
-    notes = list(conflicts)
+    ok = expected == found
+    notes = []
     n = len(names)
     if not ok and found[:n] == list(names) and expected[:n] != list(names):
         notes.append("each channel kept its source index: the AUHAL did not follow the "
@@ -296,6 +381,8 @@ def analyze(capture, names, labels):
 def label_name(label):
     if label in SPEAKER_BY_LABEL:
         return SPEAKER_BY_LABEL[label]
+    if label in APPLE_LABELS:
+        return APPLE_LABELS[label][0]
     if label == LABEL_UNKNOWN:
         return "unknown"
     if label == 0:
@@ -332,6 +419,40 @@ def simulated_capture(src, src_channels, rate, routing, channels=16):
         start = lead * channels + dst
         capture[start:start + body * channels:channels] = src[i::src_channels][:body]
     return capture
+
+
+def config_cells(selected):
+    """Each configuration cell for the selected layouts: layout, mask, configuration,
+    order and the labels set on the device."""
+    masks = dict(LAYOUTS)
+    for config, labels, layouts in DEVICE_CONFIGS:
+        for layout in layouts:
+            if layout in selected:
+                for order, wanted in (("as given", labels), ("reversed", labels[::-1])):
+                    yield layout, masks[layout], config, order, wanted
+
+
+# Each configuration cell's routing written out, so the self-test holds the model
+# to it: the speaker expected on device channels 1, 2 and so on, the rest silent.
+PINNED_ROUTING = {
+    ("5.1", "Apple 7.1", "as given"): ["FL", "FR", "FC", "LFE", "BL", "BR"],
+    ("5.1", "Apple 7.1", "reversed"):
+        [None, None, "BR", "BL", "LFE", "FC", "FR", "FL"],
+    ("7.1", "Apple 7.1", "as given"):
+        ["FL", "FR", "FC", "LFE", "SL", "SR", "BL", "BR"],
+    ("7.1", "Apple 7.1", "reversed"):
+        ["BR", "BL", "SR", "SL", "LFE", "FC", "FR", "FL"],
+    ("7.1.4", "Atmos 7.1.4", "as given"):
+        ["FL", "FR", "FC", "LFE", "SL", "SR", "BL", "BR", "TFL", "TFR", "TBL", "TBR"],
+    ("7.1.4", "Atmos 7.1.4", "reversed"):
+        ["TBR", "TBL", "TFR", "TFL", "BR", "BL", "SR", "SL", "LFE", "FC", "FR", "FL"],
+    ("7.1.4", "Audio MIDI Setup 7.1.4", "as given"):
+        ["FL", "FR", "FC", "LFE", "SL", "SR", "BL", "BR", None, None,
+         "TFL", "TFR", "TBL", "TBR"],
+    ("7.1.4", "Audio MIDI Setup 7.1.4", "reversed"):
+        ["TBR", "TBL", "TFR", "TFL", None, None,
+         "BR", "BL", "SR", "SL", "LFE", "FC", "FR", "FL"],
+}
 
 
 def self_test():
@@ -373,6 +494,28 @@ def self_test():
                 verdict = "PASS" if ok else "FAIL"
                 print(f"    {description}: {verdict}, "
                       f"{'as expected' if as_expected else 'WRONG'}")
+
+        for layout, mask, config, order, labels in config_cells(
+                [name for name, _ in LAYOUTS]):
+            names = speakers_of(mask)
+            pinned = PINNED_ROUTING[(layout, config, order)]
+            want = pinned + [None] * (16 - len(pinned))
+            padded = labels + [LABEL_UNKNOWN] * (16 - len(labels))
+            model_ok = expected_channels(names, padded, 16) == want
+            wrong += 0 if model_ok else 1
+            print(f"{layout} on {config}, {order}: model "
+                  f"{'as written out' if model_ok else 'WRONG'}")
+
+            _, rate, src, _ = read_wav(Path(tmp) / f"{slug(layout)}.wav")
+            routing = [want.index(name) for name in names]
+            capture = Path(tmp) / "capture.wav"
+            capture.write_bytes(wavex_bytes(
+                16, rate, 0, simulated_capture(src, len(names), rate, routing).tobytes(),
+                32, FLOAT_GUID))
+            ok, _, _ = analyze(capture, names, padded)
+            wrong += 0 if ok else 1
+            verdict = "PASS, as expected" if ok else "FAIL, WRONG"
+            print(f"    capture follows it: {verdict}")
     print("self-test:", "all as expected" if wrong == 0 else f"{wrong} WRONG")
     return 0 if wrong == 0 else 1
 
@@ -512,6 +655,28 @@ def run_layout(args, work, layout, mask, labels, tag):
     return ok, rows, notes
 
 
+def run_with_labels(args, work, info, layout, mask, wanted, title, tag):
+    """Sets the device's speakers to wanted, runs the layout and reports it, then
+    puts the device's configuration back. None when the device cannot take it."""
+    if not info["settable"] or not info["raw"]:
+        print(f"{title}: skipped, the device's speaker configuration cannot be set "
+              "and restored")
+        return None
+    device_labels = wanted + [LABEL_UNKNOWN] * (info["output_channels"] - len(wanted))
+    helper("set-layout", args.device, ",".join(str(x) for x in device_labels))
+    try:
+        held = json.loads(helper("layout", args.device))["labels"]
+        if held[:len(wanted)] != wanted:
+            print(f"{title}: skipped, the device did not keep the speaker "
+                  "configuration")
+            return None
+        ok, rows, notes = run_layout(args, work, layout, mask, held, tag)
+        report(title, ok, rows, notes, len(wanted))
+        return ok
+    finally:
+        helper("restore-layout", args.device, info["raw"])
+
+
 def run_device(args):
     if not Path(args.cli).exists():
         raise CheckError(f"{args.cli} not found: build the engine "
@@ -520,7 +685,9 @@ def run_device(args):
     info = json.loads(helper("layout", args.device))
     layouts = [(name, mask) for name, mask in LAYOUTS
                if not args.only or name in args.only]
-    widest = max(len(speakers_of(mask)) for _, mask in layouts)
+    cells = list(config_cells([name for name, _ in layouts]))
+    widest = max([len(speakers_of(mask)) for _, mask in layouts] +
+                 [len(labels) for *_, labels in cells])
     if info["output_channels"] < widest or info["input_channels"] < widest:
         raise CheckError(f"\"{args.device}\" has {info['output_channels']} outputs and "
                          f"{info['input_channels']} inputs; {widest} are needed")
@@ -547,24 +714,15 @@ def run_device(args):
             report(f"{title}, speakers as found", ok, rows, notes, len(names))
             results.append((layout, "as found", ok))
 
-            if not info["settable"] or not original_layout:
-                print(f"{title}, reversed speakers: skipped, the device's speaker "
-                      "configuration cannot be set and restored")
-                results.append((layout, "reversed", None))
-                continue
             wanted = [SPEAKERS[name].label for name in reversed(names)]
-            device_labels = wanted + [LABEL_UNKNOWN] * (info["output_channels"] - len(names))
-            helper("set-layout", args.device, ",".join(str(x) for x in device_labels))
-            held = json.loads(helper("layout", args.device))["labels"]
-            if held[:len(names)] != wanted:
-                print(f"{title}, reversed speakers: skipped, the device did not keep "
-                      "the speaker configuration")
-                results.append((layout, "reversed", None))
-            else:
-                ok, rows, notes = run_layout(args, work, layout, mask, held, "reversed")
-                report(f"{title}, reversed speakers", ok, rows, notes, len(names))
-                results.append((layout, "reversed", ok))
-            helper("restore-layout", args.device, original_layout)
+            ok = run_with_labels(args, work, info, layout, mask, wanted,
+                                 f"{title}, reversed speakers", "reversed")
+            results.append((layout, "reversed", ok))
+        for layout, mask, config, order, wanted in cells:
+            ok = run_with_labels(args, work, info, layout, mask, wanted,
+                                 f"{layout} (mask {mask:#x}) on {config}, {order}",
+                                 slug(f"{config} {order}"))
+            results.append((f"{layout} on {config}", order, ok))
     finally:
         if info["settable"] and original_layout:
             try:
@@ -583,7 +741,7 @@ def run_device(args):
         by_layout.setdefault(layout, []).append(
             f"{config}: {'skipped' if ok is None else 'PASS' if ok else 'FAIL'}")
     for layout, cells in by_layout.items():
-        print(f"    {layout:<12} " + "   ".join(cells))
+        print(f"    {layout:<32} " + "   ".join(cells))
     return 0 if all(ok is not False for _, _, ok in results) else 1
 
 
