@@ -79,6 +79,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   longer plays the new speakers at the old positions: the same speakers in
   another order are moved back into place, and frames naming other speakers
   are skipped and reported as decode damage.
+- A file decoded by FFmpeg is declared with the speaker layout it starts with,
+  so a short file whose layout changes partway through plays its opening
+  instead of only the part after the change.
 - macOS: multichannel output follows the device's speaker configuration
   (Audio MIDI Setup, Configure Speakers), so each channel plays on the output
   configured for its speaker; a 4.0 track's rear center no longer plays on the

@@ -1623,17 +1623,18 @@ std::vector<float> decodeAll(IDecoder& dec) {
     return all;
 }
 
+constexpr std::size_t kAc3FrameLength = 1536;  // samples per AC3 frame
+
 // One raw AC3 stream whose layout changes partway at the same channel count: the
-// 4.0 blob written kLeadCopies times, then the quad(side) blob once. The lead-in
-// outlasts FFmpeg's default 5 s stream analysis, so open() declares 4.0 however
-// far the probe reads; a lead-in of one copy is declared quad(side), the last
-// layout a probe of the whole file saw. The quad(side) frames name other speakers
-// (SL SR where 4.0 has FC BC), so each one is dropped and counted: what plays is
-// the 4.0 part alone, and its channels hold their own tones up to the end.
+// 4.0 blob written kLeadCopies times, then the quad(side) blob once. open()
+// declares the layout of the stream's first frame, 4.0, and the lead-in outlasts
+// FFmpeg's default 5 s stream analysis, so the probe never meets the change
+// either. The quad(side) frames name other speakers (SL SR where 4.0 has FC BC),
+// so each one is dropped and counted: what plays is the 4.0 part alone, and its
+// channels hold their own tones up to the end.
 void checkLayoutChange() {
     constexpr int           kLeadCopies     = 32;    // 6 AC3 frames each, 6.1 s
     constexpr std::uint64_t kQuadSideFrames = 7;     // AC3 frames in that blob
-    constexpr std::size_t   kAc3FrameLength = 1536;  // samples per AC3 frame
     const std::string       leadPath        = "rawform_layout_change_lead.ac3";
     const std::string       path            = "rawform_layout_change.ac3";
 
@@ -1701,6 +1702,72 @@ void checkLayoutChange() {
     lead.reset();
     dec.reset();
     std::remove(leadPath.c_str());
+    std::remove(path.c_str());
+}
+
+// The same change in a stream short enough for FFmpeg's stream analysis to read
+// past it: one blob of each layout, in either order. open() declares the layout
+// the stream starts with, so what plays is the first blob, each channel holding
+// its own tone, and every frame of the second is dropped and counted. The exact
+// frame count also shows that the frame open() decodes to learn the layout is
+// delivered once, neither lost nor repeated.
+void checkShortLayoutChange(const char* name, std::span<const unsigned char> first,
+                            std::span<const unsigned char> second, std::uint32_t mask,
+                            std::size_t firstFrames, std::uint64_t secondFrames) {
+    const std::string          path = std::string("rawform_layout_") + name + ".ac3";
+    std::vector<unsigned char> bytes(first.begin(), first.end());
+    bytes.insert(bytes.end(), second.begin(), second.end());
+    CHECK(writeBytes(path, bytes.data(), bytes.size()));
+
+    std::unique_ptr<IDecoder> dec = openLayoutFixture(path);
+    CHECK(dec != nullptr);
+    if (dec) {
+        const AudioFormat fmt = dec->format();
+        CHECK(dec->sourceInfo().decoder == DecoderKind::Ffmpeg);
+        CHECK(fmt.channels == 4);
+        if (fmt.channelMask != mask) {
+            std::fprintf(stderr, "  %s: mask 0x%04X, expected 0x%04X\n", name,
+                         static_cast<unsigned>(fmt.channelMask),
+                         static_cast<unsigned>(mask));
+        }
+        CHECK(fmt.channelMask == mask);
+
+        const std::vector<float> all      = decodeAll(*dec);
+        const std::size_t        frames   = all.size() / 4;
+        const std::size_t        expected = firstFrames * kAc3FrameLength;
+        if (frames != expected || dec->recoveredErrors() != secondFrames) {
+            std::fprintf(stderr,
+                         "  %s: %zu frames, expected %zu; %llu frames dropped, "
+                         "expected %llu\n",
+                         name, frames, expected,
+                         static_cast<unsigned long long>(dec->recoveredErrors()),
+                         static_cast<unsigned long long>(secondFrames));
+        }
+        CHECK(frames == expected);
+        CHECK(dec->recoveredErrors() == secondFrames);
+
+        // Clear of the first and last AC3 frame, where the encoder ramps.
+        const auto declared = rawform::audio::channelPositionsFor(fmt);
+        CHECK(declared.size() == 4);
+        if (declared.size() == 4 && frames > 2 * kAc3FrameLength) {
+            for (std::size_t c = 0; c < 4; ++c) {
+                std::vector<float> x;
+                for (std::size_t f = kAc3FrameLength; f < frames - kAc3FrameLength;
+                     ++f) {
+                    x.push_back(all[f * 4 + c]);
+                }
+                const ChannelPosition heard = loudestPosition(x, fmt.sampleRate);
+                if (heard != declared[c]) {
+                    std::fprintf(stderr,
+                                 "  %s channel %zu: declared %s, holds the %s tone\n",
+                                 name, c, positionName(declared[c]),
+                                 positionName(heard));
+                }
+                CHECK(heard == declared[c]);
+            }
+        }
+        dec.reset();
+    }
     std::remove(path.c_str());
 }
 
@@ -2074,8 +2141,13 @@ int main() {
                            {P::FrontLeft, P::FrontRight, P::BackLeft, P::BackRight});
         // A custom order, delivered in ascending speaker order.
         checkFfmpegCustomOrder();
-        // A layout change partway through one stream.
+        // A layout change partway through one stream, then in short streams of
+        // six and seven AC3 frames, declared as they start.
         checkLayoutChange();
+        checkShortLayoutChange("short_40_quadside", kAc3Layout40, kAc3LayoutQuadSide,
+                               0x0107, 6, 7);
+        checkShortLayoutChange("short_quadside_40", kAc3LayoutQuadSide, kAc3Layout40,
+                               0x0603, 7, 6);
     }
 #else
     std::printf("[conformance] aac/ac3/dts/vorbis/opus/wma/alac/layouts SKIPPED: built "

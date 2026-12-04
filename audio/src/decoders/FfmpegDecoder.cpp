@@ -374,25 +374,27 @@ struct FfmpegDecoder::Impl {
     }
 
     // Configure the resampler from the FIRST decoded frame, which is the
-    // authoritative source of the actual sample format and layout (these match
-    // the codec context for every real file, but the frame is what swr_convert
-    // will be fed, so we read its parameters to be exact). Output is pinned to
-    // the input: same rate (no resample), same layout (no downmix), packed
-    // float32 target. A frame that reports an unspecified channel order (some
+    // authoritative source of the actual sample format and layout (the codec
+    // context holds what the stream analysis met last, while the frame is what
+    // swr_convert will be fed, so we read its parameters to be exact). Output is
+    // pinned to the input: same rate (no resample), same layout (no downmix),
+    // packed float32 target. A frame that reports an unspecified channel order (some
     // raw AAC streams do) gets a default positional layout for its channel count,
     // which preserves the count without inventing a remix. Either way the
     // channels leave the resampler in the order they arrived; appendCurrentFrame
     // then moves a custom order's channels to the ascending order open()
     // described in audioFormat.channelMask.
     bool configureSwr() {
-        AVChannelLayout inLayout;
+        // Zeroed, the unspecified layout: av_channel_layout_copy uninitializes
+        // its destination first, which must therefore hold a valid layout.
+        AVChannelLayout inLayout{};
         if (frame->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC ||
             frame->ch_layout.nb_channels == 0) {
             av_channel_layout_default(&inLayout, static_cast<int>(channels));
         } else {
             av_channel_layout_copy(&inLayout, &frame->ch_layout);
         }
-        AVChannelLayout outLayout;
+        AVChannelLayout outLayout{};
         av_channel_layout_copy(&outLayout, &inLayout);  // never downmix
 
         const int rate = frame->sample_rate > 0
@@ -556,6 +558,22 @@ struct FfmpegDecoder::Impl {
         }
     }
 
+    // Declare layout as the stream's: the format open() reports, the reorder its
+    // frames take, and the reference each frame's layout is held to. Should the
+    // copy fail, the declared layout reads as unspecified and every frame plays
+    // as it comes.
+    void declareLayout(const AVChannelLayout& layout, std::uint32_t rate) {
+        order      = sourceOrderOf(layout);
+        frameOrder = order;
+        if (av_channel_layout_copy(&declaredLayout, &layout) < 0) {
+            av_channel_layout_uninit(&declaredLayout);
+        }
+        channels    = static_cast<unsigned>(layout.nb_channels);
+        audioFormat = AudioFormat{.sampleRate  = rate,
+                                  .channels    = static_cast<std::uint16_t>(channels),
+                                  .channelMask = order.mask};
+    }
+
     // What frames with this layout get, against the layout open() declared. The
     // declared reorder when the two match, or when either lists no speakers (an
     // unspecified order), since there is nothing to compare. The same speakers in
@@ -655,9 +673,10 @@ struct FfmpegDecoder::Impl {
 // Factory. Non-throwing: returns a fully-opened decoder or nullptr, never a
 // half-open object. Opens the container, finds the best audio stream, opens its
 // decoder, and caches every fact format()/sourceInfo()/totalFrames()/seekable()
-// report, so all of them are valid before any audio is pulled. The resampler is
-// configured lazily from the first decoded frame, since its parameters are not
-// needed until read() runs.
+// report, so all of them are valid before the first read(). It decodes the
+// stream's first frame to learn the layout the stream starts with, which also
+// configures the resampler from that frame; the frame waits in staging for the
+// first read().
 std::unique_ptr<IDecoder> FfmpegDecoder::open(const std::string& path,
                                               std::string* error) {
     quietFfmpegLogOnce();
@@ -738,18 +757,7 @@ std::unique_ptr<IDecoder> FfmpegDecoder::open(const std::string& path,
         }
         return nullptr;
     }
-    impl->order       = sourceOrderOf(impl->codecCtx->ch_layout);
-    impl->frameOrder  = impl->order;
-    // The reference each frame's layout is held to. Should the copy fail, the
-    // declared layout reads as unspecified and every frame plays as it comes.
-    if (av_channel_layout_copy(&impl->declaredLayout, &impl->codecCtx->ch_layout) < 0) {
-        av_channel_layout_uninit(&impl->declaredLayout);
-    }
-    impl->audioFormat = AudioFormat{
-        .sampleRate  = rate,
-        .channels    = static_cast<std::uint16_t>(channels),
-        .channelMask = impl->order.mask};
-    impl->channels = channels;
+    impl->declareLayout(impl->codecCtx->ch_layout, rate);
 
     // ---- length in frames --------------------------------------------------
     // Prefer the stream duration (in the stream time base); fall back to the
@@ -803,6 +811,25 @@ std::unique_ptr<IDecoder> FfmpegDecoder::open(const std::string& path,
         avcodec_flush_buffers(impl->codecCtx);
     }
     impl->total = total;
+
+    // ---- the layout the stream starts with ---------------------------------
+    // The stream analysis decodes ahead and leaves the codec parameters at the
+    // last layout it met, so a short stream whose layout changes would be
+    // declared with its later part, and its start dropped as other speakers.
+    // The first frame decides instead, whatever the file's length. It is staged,
+    // so the first read() delivers it. A first frame with no channel order keeps
+    // the analysis's layout; a stream that yields no frame keeps it too, and
+    // read() reports why.
+    if (impl->receiveOneFrame()) {
+        const AVChannelLayout& first = impl->frame->ch_layout;
+        if (first.order != AV_CHANNEL_ORDER_UNSPEC && first.nb_channels > 0) {
+            impl->declareLayout(first, rate);
+        }
+        if (!impl->appendCurrentFrame()) {
+            impl->fail("sample format conversion failed");
+        }
+        av_frame_unref(impl->frame);
+    }
 
     // ---- descriptive facts -------------------------------------------------
     impl->src.codec         = mapCodec(codec->id);
