@@ -72,6 +72,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   side surround or top rear speaker labels are declared with those speakers: a
   7.1 described the way Apple describes it no longer plays its side and rear
   pairs swapped, and a 7.1.4 is declared with its height speakers.
+- CAF and AIFF files whose channel layout is named by a layout tag libsndfile
+  does not know (Apple's 7.1 layouts, 7.1 with front-of-center speakers, Dolby
+  Atmos 5.1.4 and 7.1.4, the WAVE and Ogg 6.1 layouts, and the like) are
+  declared with their real layout.
 - Files whose channels are stored in a non-standard order (CAF and AIFF
   layouts such as center, left, right, and custom orders read by FFmpeg) are
   reordered losslessly to standard speaker order.

@@ -269,8 +269,8 @@ std::vector<unsigned char> aiffLayoutChunk(std::FILE* f, std::size_t maxBytes) {
 }
 
 // CoreAudio's layout tags for a layout that names its speakers one by one
-// (CoreAudioBaseTypes.h): every other tag names a whole layout, which is
-// libsndfile's to read.
+// (CoreAudioBaseTypes.h). Every other tag names a whole layout: libsndfile reads
+// some, and appleLayoutTagLabels expands the rest it can place.
 constexpr std::uint32_t kLayoutTagUseChannelDescriptions = 0;
 constexpr std::uint32_t kLayoutTagUseChannelBitmap       = 1u << 16;
 
@@ -278,15 +278,28 @@ constexpr std::uint32_t kLayoutTagUseChannelBitmap       = 1u << 16;
 constexpr std::size_t kLayoutHeaderBytes      = 12;
 constexpr std::size_t kLayoutDescriptionBytes = 20;
 
-// The speakers of a CAF or AIFF channel layout given as a channel bitmap or as
-// one description per channel, in stream order, from the chunk's payload
-// (CoreAudio's AudioChannelLayout, big-endian). libsndfile reads layout tags
-// only, so it reports no map for these. A bitmap's bits are the
-// WAVEFORMATEXTENSIBLE bits, and it names its channels in ascending bit order.
-// Descriptions name one label per channel, read as one layout
+// The speakers of a label list, one label per channel, read as one layout
 // (appleLabelPositions), so a surround pair takes its place from the labels
-// beside it; a label that names none of the table's speakers gives 0. False for
-// any other tag, or for a layout that names a different number of channels.
+// beside it. A label that names none of the table's speakers gives 0.
+void appleLabelSpeakers(std::span<const std::uint32_t> labels,
+                        std::span<std::uint64_t>       speakers) {
+    std::array<std::optional<ChannelPosition>, kMaxPositionedChannels> positions{};
+    const auto placed = std::span(positions).first(labels.size());
+    appleLabelPositions(labels, placed);
+    std::ranges::transform(placed, speakers.begin(),
+                           [](const std::optional<ChannelPosition>& p) {
+                               return p ? std::uint64_t{channelBit(*p)} : 0;
+                           });
+}
+
+// The speakers of a CAF or AIFF channel layout that libsndfile reports no map
+// for, in stream order, from the chunk's payload (CoreAudio's
+// AudioChannelLayout, big-endian): a channel bitmap, one description per
+// channel, or a layout tag libsndfile does not map. A bitmap's bits are the
+// WAVEFORMATEXTENSIBLE bits, and it names its channels in ascending bit order.
+// Descriptions name a label per channel, and a tag the labels of its
+// kAppleLayoutTags row; both read through appleLabelSpeakers. False for a tag
+// with no row, or for a layout that names a different number of channels.
 bool appleLayoutSpeakers(std::span<const unsigned char> payload,
                          std::span<std::uint64_t>       speakers) {
     const std::size_t count = speakers.size();
@@ -312,21 +325,20 @@ bool appleLayoutSpeakers(std::span<const unsigned char> payload,
             payload.size() < kLayoutHeaderBytes + count * kLayoutDescriptionBytes) {
             return false;
         }
-        std::array<std::uint32_t, kMaxPositionedChannels>                  labels{};
-        std::array<std::optional<ChannelPosition>, kMaxPositionedChannels> positions{};
+        std::array<std::uint32_t, kMaxPositionedChannels> labels{};
         for (std::size_t c = 0; c < count; ++c) {
             labels[c] =
                 be32(payload.data() + kLayoutHeaderBytes + c * kLayoutDescriptionBytes);
         }
-        appleLabelPositions(std::span(labels).first(count),
-                            std::span(positions).first(count));
-        std::ranges::transform(std::span(positions).first(count), speakers.begin(),
-                               [](const std::optional<ChannelPosition>& p) {
-                                   return p ? std::uint64_t{channelBit(*p)} : 0;
-                               });
+        appleLabelSpeakers(std::span(labels).first(count), speakers);
         return true;
     }
-    return false;
+    const std::span<const std::uint32_t> labels = appleLayoutTagLabels(tag);
+    if (labels.empty() || labels.size() != count) {
+        return false;
+    }
+    appleLabelSpeakers(labels, speakers);
+    return true;
 }
 
 // The speakers a CAF or AIFF file names in a channel layout chunk that
@@ -385,11 +397,12 @@ bool opusInVorbisOrder(const std::string& path) {
 // The speakers a file names, in the order sf_readf_float delivers its channels.
 // A header's channel map comes first: WAVE's channel mask (WAVEX, RF64, W64) or
 // a CAF or AIFF channel layout chunk, which need not list the channels in
-// ascending order. libsndfile reads a layout chunk's tag only, so a layout given
-// as a bitmap or as descriptions is read from the file here. Ogg Vorbis and Opus
-// carry no map but a fixed order, the Vorbis one, for 2 to 8 channels, unless an
-// Opus file's mapping family defines none. No mask and no reorder for any other
-// file, and for anything the table cannot declare.
+// ascending order. libsndfile reads a layout chunk only when it holds one of the
+// tags libsndfile knows, so a layout given as a bitmap, as descriptions or as
+// another tag is read from the file here. Ogg Vorbis and Opus carry no map but a
+// fixed order, the Vorbis one, for 2 to 8 channels, unless an Opus file's
+// mapping family defines none. No mask and no reorder for any other file, and
+// for anything the table cannot declare.
 ChannelOrder channelOrderOf(SNDFILE* snd, const SF_INFO& info, const std::string& path) {
     const int channels = info.channels;
     if (channels < 2 || channels > kMaxPositionedChannels) {

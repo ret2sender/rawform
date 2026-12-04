@@ -1285,15 +1285,18 @@ bool writeW64(const std::string& path, std::uint32_t mask,
 }
 
 // CoreAudio's channel labels and channel bitmap bits (CoreAudioBaseTypes.h) for
-// the speakers these fixtures and the label cases name, and its two layout tags
-// that name speakers one by one rather than by layout. Spelled out here rather
-// than taken from AppleChannelLayouts.h, so a wrong value there shows.
+// the speakers these fixtures and the label cases name, its two layout tags
+// that name speakers one by one rather than by layout, and the layout tags the
+// fixtures and the tag cases name. Spelled out here rather than taken from
+// AppleChannelLayouts.h, so a wrong value there shows.
 constexpr std::uint32_t kLabelLeft                 = 1;
 constexpr std::uint32_t kLabelRight                = 2;
 constexpr std::uint32_t kLabelCenter               = 3;
 constexpr std::uint32_t kLabelLFEScreen            = 4;
 constexpr std::uint32_t kLabelLeftSurround         = 5;
 constexpr std::uint32_t kLabelRightSurround        = 6;
+constexpr std::uint32_t kLabelLeftCenter           = 7;
+constexpr std::uint32_t kLabelRightCenter          = 8;
 constexpr std::uint32_t kLabelCenterSurround       = 9;
 constexpr std::uint32_t kLabelTopCenterSurround    = 12;
 constexpr std::uint32_t kLabelVerticalHeightLeft   = 13;
@@ -1323,6 +1326,14 @@ constexpr std::uint32_t kBitRightCenter            = 1u << 7;
 constexpr std::uint32_t kBitCenterSurround         = 1u << 8;
 constexpr std::uint32_t kTagUseChannelDescriptions = 0;
 constexpr std::uint32_t kTagUseChannelBitmap       = 1u << 16;
+constexpr std::uint32_t kTagMpeg71A                = (126u << 16) | 8;
+constexpr std::uint32_t kTagMpeg71C                = (128u << 16) | 8;
+constexpr std::uint32_t kTagWave61                 = (188u << 16) | 7;
+constexpr std::uint32_t kTagAtmos714               = (192u << 16) | 12;
+constexpr std::uint32_t kTagAtmos512               = (194u << 16) | 8;
+constexpr std::uint32_t kTagCicp14                 = (205u << 16) | 8;
+constexpr std::uint32_t kTagCicp19                 = (210u << 16) | 12;
+constexpr std::uint32_t kTagOgg61                  = (214u << 16) | 7;
 
 // Whether a label list, one label per channel, reads as the positions want.
 bool appleLabelsRead(std::initializer_list<std::uint32_t>                  labels,
@@ -1378,6 +1389,56 @@ void checkAppleLabels() {
         {std::nullopt, std::nullopt, std::nullopt, std::nullopt}));
 }
 
+// The CAF and AIFF layout tags libsndfile 1.2.2 reports a channel map for, each
+// with its channel count. Its map is read before any layout tag table, so a
+// row for one of these would never be reached.
+constexpr std::array<std::uint32_t, 30> kSndfileLayoutTags = {
+    (100u << 16) | 1, (101u << 16) | 2, (102u << 16) | 2, (107u << 16) | 4,
+    (108u << 16) | 4, (109u << 16) | 5, (113u << 16) | 3, (114u << 16) | 3,
+    (115u << 16) | 4, (116u << 16) | 4, (117u << 16) | 5, (118u << 16) | 5,
+    (119u << 16) | 5, (120u << 16) | 5, (121u << 16) | 6, (122u << 16) | 6,
+    (123u << 16) | 6, (124u << 16) | 6, (125u << 16) | 7, (131u << 16) | 3,
+    (132u << 16) | 4, (133u << 16) | 3, (134u << 16) | 4, (135u << 16) | 5,
+    (136u << 16) | 4, (137u << 16) | 5, (138u << 16) | 5, (139u << 16) | 6,
+    (141u << 16) | 6, (142u << 16) | 7};
+
+// Whether a layout tag expands to the labels want; an empty list for a tag the
+// table does not hold.
+bool appleTagExpands(std::uint32_t tag, std::initializer_list<std::uint32_t> want) {
+    return std::ranges::equal(rawform::audio::appleLayoutTagLabels(tag), want);
+}
+
+// The layout tags read without libsndfile: none of the tags libsndfile maps,
+// MPEG 7.1 A as CoreAudio expands it, the WAVE and Ogg 6.1 tags with their
+// surround pair at the sides, and nothing for a tag that names a speaker the
+// position table lacks, for an unknown tag, or for the two tags that name no
+// layout.
+void checkAppleLayoutTags() {
+    for (const std::uint32_t tag : kSndfileLayoutTags) {
+        if (!rawform::audio::appleLayoutTagLabels(tag).empty()) {
+            std::fprintf(stderr, "  layout tag (%u<<16)|%u: libsndfile maps it\n",
+                         tag >> 16, tag & 0xFFFFu);
+        }
+        CHECK(rawform::audio::appleLayoutTagLabels(tag).empty());
+    }
+    CHECK(appleTagExpands(kTagMpeg71A, {kLabelLeft, kLabelRight, kLabelCenter,
+                                        kLabelLFEScreen, kLabelLeftSurround,
+                                        kLabelRightSurround, kLabelLeftCenter,
+                                        kLabelRightCenter}));
+    CHECK(appleTagExpands(kTagWave61, {kLabelLeft, kLabelRight, kLabelCenter,
+                                       kLabelLFEScreen, kLabelCenterSurround,
+                                       kLabelLeftSideSurround,
+                                       kLabelRightSideSurround}));
+    CHECK(appleTagExpands(kTagOgg61, {kLabelLeft, kLabelCenter, kLabelRight,
+                                      kLabelLeftSideSurround, kLabelRightSideSurround,
+                                      kLabelCenterSurround, kLabelLFEScreen}));
+    CHECK(appleTagExpands(kTagAtmos512, {}));
+    CHECK(appleTagExpands((111u << 16) | 8, {}));  // Octagonal, with a wide pair
+    CHECK(appleTagExpands((0xFFFEu << 16) | 2, {}));
+    CHECK(appleTagExpands(kTagUseChannelDescriptions, {}));
+    CHECK(appleTagExpands(kTagUseChannelBitmap, {}));
+}
+
 // The payload of a CAF or AIFF channel layout chunk (CoreAudio's
 // AudioChannelLayout, big-endian) naming the speakers with a bitmap.
 ByteWriter bitmapLayout(std::uint32_t bitmap) {
@@ -1401,6 +1462,15 @@ ByteWriter descriptionLayout(std::initializer_list<std::uint32_t> labels) {
         w.be32(0);
         w.be32(0);
     }
+    return w;
+}
+
+// The same payload naming the whole layout with one of CoreAudio's layout tags.
+ByteWriter tagLayout(std::uint32_t tag) {
+    ByteWriter w;
+    w.be32(tag);
+    w.be32(0);
+    w.be32(0);
     return w;
 }
 
@@ -1883,6 +1953,7 @@ int main() {
     checkDeviceRouting();
     checkChannelOrderBetween();
     checkAppleLabels();
+    checkAppleLayoutTags();
 
     // The fixture table is positional on purpose: nine columns per row read as a
     // table, and designated initializers would triple the row width.
@@ -2033,7 +2104,8 @@ int main() {
         // Layouts with the speakers left and right of center and the height
         // layer: 7.1(wide) and 5.1.2(back) in WAVEX, 7.1(wide) as a CAF channel
         // bitmap, and TFC L R TBL TC as CAF descriptions, moved to ascending
-        // order. libsndfile's CAF and AIFF layout tags name none of them.
+        // order. None of the CAF and AIFF layout tags libsndfile maps names
+        // them; the tags it does not map come further down.
         const std::initializer_list<P> p71wide = {
             P::FrontLeft, P::FrontRight, P::FrontCenter,       P::Lfe,
             P::BackLeft,  P::BackRight,  P::FrontLeftOfCenter, P::FrontRightOfCenter};
@@ -2187,6 +2259,10 @@ int main() {
                 return writeAiff(p, descriptionLayout(labels51), p51);
             },
             0, p51);
+        const std::initializer_list<P> apple714 = {
+            P::FrontLeft,    P::FrontRight,    P::FrontCenter, P::Lfe,
+            P::SideLeft,     P::SideRight,     P::BackLeft,    P::BackRight,
+            P::TopFrontLeft, P::TopFrontRight, P::TopBackLeft, P::TopBackRight};
         checkSndfileByteLayout(
             "caf_desc_714", ".caf",
             [&](const std::string& p) {
@@ -2198,11 +2274,90 @@ int main() {
                                        kLabelRearSurroundRight, kLabelVerticalHeightLeft,
                                        kLabelVerticalHeightRight, kLabelLeftTopRear,
                                        kLabelRightTopRear}),
-                    {P::FrontLeft, P::FrontRight, P::FrontCenter, P::Lfe, P::SideLeft,
-                     P::SideRight, P::BackLeft, P::BackRight, P::TopFrontLeft,
-                     P::TopFrontRight, P::TopBackLeft, P::TopBackRight});
+                    apple714);
             },
             0x2D63F, p714);
+
+        // CAF and AIFF layout tags libsndfile does not map, read as the labels
+        // CoreAudio expands each one to. MPEG 7.1 A (L R C LFE Ls Rs Lc Rc)
+        // names one surround pair, the back pair, so it is 7.1(wide); MPEG 7.1 C
+        // is Apple's 7.1 above, as a tag. Dolby Atmos 7.1.4 is moved to
+        // ascending order; MPEG-H's 7.1.4 (CICP 19, its side pair named Lss Rss)
+        // is stored in it. CICP 14 is 5.1.2 with the top front pair, while
+        // Atmos 5.1.2's top middle pair has no mask bit, so that tag leaves its
+        // channels as stored under the default 7.1. The WAVE and Ogg 6.1 tags
+        // put their surround pair at the sides, as those formats' 6.1 does:
+        // stored in the default 6.1 order, and moved to it from Vorbis order.
+        // FFmpeg reads MPEG 7.1 C the same way and Atmos 5.1.2 as no layout; it
+        // reads MPEG 7.1 A with side surrounds and does not know the later
+        // tags, so those rows go to libsndfile alone.
+        const std::initializer_list<P> p61 = {P::FrontLeft, P::FrontRight,
+                                              P::FrontCenter, P::Lfe,
+                                              P::BackCenter, P::SideLeft,
+                                              P::SideRight};
+        const std::initializer_list<P> ogg61 = {P::FrontLeft, P::FrontCenter,
+                                                P::FrontRight, P::SideLeft,
+                                                P::SideRight, P::BackCenter, P::Lfe};
+        checkSndfileByteLayout(
+            "caf_tag_71wide", ".caf",
+            [&](const std::string& p) {
+                return writeCaf(p, tagLayout(kTagMpeg71A), p71wide);
+            },
+            0x00FF, p71wide);
+        checkSndfileByteLayout(
+            "aiff_tag_71wide", ".aiff",
+            [&](const std::string& p) {
+                return writeAiff(p, tagLayout(kTagMpeg71A), p71wide);
+            },
+            0x00FF, p71wide);
+        checkByteLayout(
+            "caf_tag_71c", ".caf",
+            [&](const std::string& p) {
+                return writeCaf(p, tagLayout(kTagMpeg71C), apple71);
+            },
+            0, p71);
+        checkByteLayout(
+            "aiff_tag_71c", ".aiff",
+            [&](const std::string& p) {
+                return writeAiff(p, tagLayout(kTagMpeg71C), apple71);
+            },
+            0, p71);
+        checkSndfileByteLayout(
+            "caf_tag_714", ".caf",
+            [&](const std::string& p) {
+                return writeCaf(p, tagLayout(kTagAtmos714), apple714);
+            },
+            0x2D63F, p714);
+        checkSndfileByteLayout(
+            "caf_tag_cicp19", ".caf",
+            [&](const std::string& p) {
+                return writeCaf(p, tagLayout(kTagCicp19), p714);
+            },
+            0x2D63F, p714);
+        checkSndfileByteLayout(
+            "caf_tag_512_cicp14", ".caf",
+            [&](const std::string& p) {
+                return writeCaf(p, tagLayout(kTagCicp14), p512back);
+            },
+            0x503F, p512back);
+        checkByteLayout(
+            "caf_tag_512_atmos", ".caf",
+            [&](const std::string& p) {
+                return writeCaf(p, tagLayout(kTagAtmos512), p512back);
+            },
+            0, p71, p512back);
+        checkSndfileByteLayout(
+            "caf_tag_wave61", ".caf",
+            [&](const std::string& p) {
+                return writeCaf(p, tagLayout(kTagWave61), p61);
+            },
+            0, p61);
+        checkSndfileByteLayout(
+            "caf_tag_ogg61", ".caf",
+            [&](const std::string& p) {
+                return writeCaf(p, tagLayout(kTagOgg61), ogg61);
+            },
+            0, p61);
     }
 
 #if RAWFORM_HAVE_FFMPEG

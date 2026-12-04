@@ -34,14 +34,19 @@
 // and the back pair otherwise; read one label at a time, a 7.1 would put its
 // side pair on the rear speakers and its rear pair nowhere.
 //
-// The values are CoreAudioBaseTypes.h's (AudioChannelLabel). Private to the
-// audio library, like ChannelPositions.h.
+// A layout tag names a whole layout, which CoreAudio expands to one label per
+// channel; the table below holds that expansion for the tags libsndfile does
+// not read itself.
+//
+// The values are CoreAudioBaseTypes.h's (AudioChannelLabel,
+// AudioChannelLayoutTag). Private to the audio library, like ChannelPositions.h.
 
 #pragma once
 
 #include "ChannelPositions.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -140,6 +145,231 @@ constexpr void appleLabelPositions(
             positions[i] = appleLabelPosition(label);
         }
     }
+}
+
+/// A CoreAudio layout tag: the layout's number in the high 16 bits, its
+/// channel count in the low 16.
+[[nodiscard]] constexpr std::uint32_t appleLayoutTag(std::uint32_t number,
+                                                     std::uint32_t channels) noexcept {
+    return (number << 16) | channels;
+}
+
+/// The channel count a layout tag names.
+[[nodiscard]] constexpr std::size_t appleLayoutTagChannels(std::uint32_t tag) noexcept {
+    return tag & 0xFFFFu;
+}
+
+/// A layout tag and the labels it stands for, one per channel in stream order.
+struct AppleLayoutTagRow {
+    std::uint32_t                                      tag = 0;
+    std::array<std::uint32_t, kMaxPositionedChannels> labels{};
+};
+
+/// The layout tags libsndfile does not map whose every channel the label
+/// vocabulary places, in CoreAudioBaseTypes.h's order, each with the labels
+/// CoreAudio expands it to (kAudioFormatProperty_ChannelLayoutForTag). A tag
+/// that names a speaker the position table lacks (a wide, top middle or top
+/// surround speaker, a second LFE, a matrix-encoded or headphone pair) has no
+/// row, so it keeps no positions. The labels read through appleLabelPositions,
+/// so LeftSurround and RightSurround take their place from the rest of the
+/// layout, as they do in a description list. The comment above each row is the
+/// header's own for that tag.
+///
+/// Two rows differ from CoreAudio's expansion: WAVE_6_1 and Ogg_6_1 name the
+/// side surround labels where it has LeftSurround and RightSurround. They are
+/// the 6.1 layouts of WAVE and of Vorbis, and both formats put that pair at the
+/// sides, beside a back center; read as labels, the pair would be the back one.
+inline constexpr std::array<AppleLayoutTagRow, 68> kAppleLayoutTags{{
+    // Hexagonal: L R Ls Rs C Cs
+    {appleLayoutTag(110, 6), {1, 2, 5, 6, 3, 9}},
+    // Cube: left, right, rear left, rear right, top left, top right, top rear
+    // left, top rear right (L R Ls Rs Vhl Vhr Ltr Rtr)
+    {appleLayoutTag(112, 8), {1, 2, 5, 6, 13, 15, 52, 54}},
+    // MPEG_7_1_A: L R C LFE Ls Rs Lc Rc
+    {appleLayoutTag(126, 8), {1, 2, 3, 4, 5, 6, 7, 8}},
+    // MPEG_7_1_B: C Lc Rc L R Ls Rs LFE
+    {appleLayoutTag(127, 8), {3, 7, 8, 1, 2, 5, 6, 4}},
+    // MPEG_7_1_C: L R C LFE Ls Rs Rls Rrs
+    {appleLayoutTag(128, 8), {1, 2, 3, 4, 5, 6, 33, 34}},
+    // Emagic_Default_7_1: L R Ls Rs C LFE Lc Rc
+    {appleLayoutTag(129, 8), {1, 2, 5, 6, 3, 4, 7, 8}},
+    // AudioUnit_7_0: L R Ls Rs C Rls Rrs
+    {appleLayoutTag(140, 7), {1, 2, 5, 6, 3, 33, 34}},
+    // AudioUnit_7_0_Front: L R Ls Rs C Lc Rc
+    {appleLayoutTag(148, 7), {1, 2, 5, 6, 3, 7, 8}},
+    // AAC_7_0: C L R Ls Rs Rls Rrs
+    {appleLayoutTag(143, 7), {3, 1, 2, 5, 6, 33, 34}},
+    // AAC_7_1_B: C L R Ls Rs Rls Rrs LFE
+    {appleLayoutTag(183, 8), {3, 1, 2, 5, 6, 33, 34, 4}},
+    // AAC_7_1_C: C L R Ls Rs LFE Vhl Vhr
+    {appleLayoutTag(184, 8), {3, 1, 2, 5, 6, 4, 13, 15}},
+    // AAC_Octagonal: C L R Ls Rs Rls Rrs Cs
+    {appleLayoutTag(144, 8), {3, 1, 2, 5, 6, 33, 34, 9}},
+    // AC3_1_0_1: C LFE
+    {appleLayoutTag(149, 2), {3, 4}},
+    // AC3_3_0: L C R
+    {appleLayoutTag(150, 3), {1, 3, 2}},
+    // AC3_3_1: L C R Cs
+    {appleLayoutTag(151, 4), {1, 3, 2, 9}},
+    // AC3_3_0_1: L C R LFE
+    {appleLayoutTag(152, 4), {1, 3, 2, 4}},
+    // AC3_2_1_1: L R Cs LFE
+    {appleLayoutTag(153, 4), {1, 2, 9, 4}},
+    // AC3_3_1_1: L C R Cs LFE
+    {appleLayoutTag(154, 5), {1, 3, 2, 9, 4}},
+    // EAC_6_0_A: L C R Ls Rs Cs
+    {appleLayoutTag(155, 6), {1, 3, 2, 5, 6, 9}},
+    // EAC_7_0_A: L C R Ls Rs Rls Rrs
+    {appleLayoutTag(156, 7), {1, 3, 2, 5, 6, 33, 34}},
+    // EAC3_6_1_A: L C R Ls Rs LFE Cs
+    {appleLayoutTag(157, 7), {1, 3, 2, 5, 6, 4, 9}},
+    // EAC3_6_1_B: L C R Ls Rs LFE Ts
+    {appleLayoutTag(158, 7), {1, 3, 2, 5, 6, 4, 12}},
+    // EAC3_6_1_C: L C R Ls Rs LFE Vhc
+    {appleLayoutTag(159, 7), {1, 3, 2, 5, 6, 4, 14}},
+    // EAC3_7_1_A: L C R Ls Rs LFE Rls Rrs
+    {appleLayoutTag(160, 8), {1, 3, 2, 5, 6, 4, 33, 34}},
+    // EAC3_7_1_B: L C R Ls Rs LFE Lc Rc
+    {appleLayoutTag(161, 8), {1, 3, 2, 5, 6, 4, 7, 8}},
+    // EAC3_7_1_C: L C R Ls Rs LFE Lsd Rsd
+    {appleLayoutTag(162, 8), {1, 3, 2, 5, 6, 4, 10, 11}},
+    // EAC3_7_1_E: L C R Ls Rs LFE Vhl Vhr
+    {appleLayoutTag(164, 8), {1, 3, 2, 5, 6, 4, 13, 15}},
+    // EAC3_7_1_F: L C R Ls Rs LFE Cs Ts
+    {appleLayoutTag(165, 8), {1, 3, 2, 5, 6, 4, 9, 12}},
+    // EAC3_7_1_G: L C R Ls Rs LFE Cs Vhc
+    {appleLayoutTag(166, 8), {1, 3, 2, 5, 6, 4, 9, 14}},
+    // EAC3_7_1_H: L C R Ls Rs LFE Ts Vhc
+    {appleLayoutTag(167, 8), {1, 3, 2, 5, 6, 4, 12, 14}},
+    // DTS_3_1: C L R LFE
+    {appleLayoutTag(168, 4), {3, 1, 2, 4}},
+    // DTS_4_1: C L R Cs LFE
+    {appleLayoutTag(169, 5), {3, 1, 2, 9, 4}},
+    // DTS_6_0_A: Lc Rc L R Ls Rs
+    {appleLayoutTag(170, 6), {7, 8, 1, 2, 5, 6}},
+    // DTS_6_0_B: C L R Rls Rrs Ts
+    {appleLayoutTag(171, 6), {3, 1, 2, 33, 34, 12}},
+    // DTS_6_0_C: C Cs L R Rls Rrs
+    {appleLayoutTag(172, 6), {3, 9, 1, 2, 33, 34}},
+    // DTS_6_1_A: Lc Rc L R Ls Rs LFE
+    {appleLayoutTag(173, 7), {7, 8, 1, 2, 5, 6, 4}},
+    // DTS_6_1_B: C L R Rls Rrs Ts LFE
+    {appleLayoutTag(174, 7), {3, 1, 2, 33, 34, 12, 4}},
+    // DTS_6_1_C: C Cs L R Rls Rrs LFE
+    {appleLayoutTag(175, 7), {3, 9, 1, 2, 33, 34, 4}},
+    // DTS_7_0: Lc C Rc L R Ls Rs
+    {appleLayoutTag(176, 7), {7, 3, 8, 1, 2, 5, 6}},
+    // DTS_7_1: Lc C Rc L R Ls Rs LFE
+    {appleLayoutTag(177, 8), {7, 3, 8, 1, 2, 5, 6, 4}},
+    // DTS_8_0_A: Lc Rc L R Ls Rs Rls Rrs
+    {appleLayoutTag(178, 8), {7, 8, 1, 2, 5, 6, 33, 34}},
+    // DTS_8_0_B: Lc C Rc L R Ls Cs Rs
+    {appleLayoutTag(179, 8), {7, 3, 8, 1, 2, 5, 9, 6}},
+    // DTS_8_1_A: Lc Rc L R Ls Rs Rls Rrs LFE
+    {appleLayoutTag(180, 9), {7, 8, 1, 2, 5, 6, 33, 34, 4}},
+    // DTS_8_1_B: Lc C Rc L R Ls Cs Rs LFE
+    {appleLayoutTag(181, 9), {7, 3, 8, 1, 2, 5, 9, 6, 4}},
+    // DTS_6_1_D: C L R Ls Rs LFE Cs
+    {appleLayoutTag(182, 7), {3, 1, 2, 5, 6, 4, 9}},
+    // WAVE_4_0_B: L R Rls Rrs
+    {appleLayoutTag(185, 4), {1, 2, 33, 34}},
+    // WAVE_5_0_B: L R C Rls Rrs
+    {appleLayoutTag(186, 5), {1, 2, 3, 33, 34}},
+    // WAVE_5_1_B: L R C LFE Rls Rrs
+    {appleLayoutTag(187, 6), {1, 2, 3, 4, 33, 34}},
+    // WAVE_6_1: L R C LFE Cs Ls Rs, its Ls Rs given as the side surround labels
+    {appleLayoutTag(188, 7), {1, 2, 3, 4, 9, 55, 56}},
+    // WAVE_7_1: L R C LFE Rls Rrs Ls Rs
+    {appleLayoutTag(189, 8), {1, 2, 3, 4, 33, 34, 5, 6}},
+    // Atmos_5_1_4: L R C LFE Ls Rs Vhl Vhr Ltr Rtr
+    {appleLayoutTag(195, 10), {1, 2, 3, 4, 5, 6, 13, 15, 52, 54}},
+    // Atmos_7_1_4: L R C LFE Ls Rs Rls Rrs Vhl Vhr Ltr Rtr
+    {appleLayoutTag(192, 12), {1, 2, 3, 4, 5, 6, 33, 34, 13, 15, 52, 54}},
+    // Logic_4_0_C: L R Cs C
+    {appleLayoutTag(197, 4), {1, 2, 9, 3}},
+    // Logic_6_0_B: L R Ls Rs Cs C
+    {appleLayoutTag(198, 6), {1, 2, 5, 6, 9, 3}},
+    // Logic_6_1_B: L R Ls Rs Cs C LFE
+    {appleLayoutTag(199, 7), {1, 2, 5, 6, 9, 3, 4}},
+    // Logic_6_1_D: L C R Ls Cs Rs LFE
+    {appleLayoutTag(200, 7), {1, 3, 2, 5, 9, 6, 4}},
+    // Logic_7_1_B: L R Ls Rs Rls Rrs C LFE
+    {appleLayoutTag(201, 8), {1, 2, 5, 6, 33, 34, 3, 4}},
+    // Logic_Atmos_7_1_4_B: L R Rls Rrs Ls Rs C LFE Vhl Vhr Ltr Rtr
+    {appleLayoutTag(202, 12), {1, 2, 33, 34, 5, 6, 3, 4, 13, 15, 52, 54}},
+    // CICP_14: L R C LFE Ls Rs Vhl Vhr
+    {appleLayoutTag(205, 8), {1, 2, 3, 4, 5, 6, 13, 15}},
+    // CICP_19: L R C LFE Rls Rrs Lss Rss Vhl Vhr Ltr Rtr
+    {appleLayoutTag(210, 12), {1, 2, 3, 4, 33, 34, 55, 56, 13, 15, 52, 54}},
+    // Ogg_5_0: L C R Rls Rrs
+    {appleLayoutTag(212, 5), {1, 3, 2, 33, 34}},
+    // Ogg_5_1: L C R Rls Rrs LFE
+    {appleLayoutTag(213, 6), {1, 3, 2, 33, 34, 4}},
+    // Ogg_6_1: L C R Ls Rs Cs LFE, its Ls Rs given as the side surround labels
+    {appleLayoutTag(214, 7), {1, 3, 2, 55, 56, 9, 4}},
+    // Ogg_7_1: L C R Ls Rs Rls Rrs LFE
+    {appleLayoutTag(215, 8), {1, 3, 2, 5, 6, 33, 34, 4}},
+    // MPEG_5_0_E: L R Rls Rrs C
+    {appleLayoutTag(216, 5), {1, 2, 33, 34, 3}},
+    // MPEG_5_1_E: L R Rls Rrs C LFE
+    {appleLayoutTag(217, 6), {1, 2, 33, 34, 3, 4}},
+    // MPEG_6_1_B: L R Ls Rs C Cs LFE
+    {appleLayoutTag(218, 7), {1, 2, 5, 6, 3, 9, 4}},
+    // MPEG_7_1_D: L R Rls Rrs Ls Rs C LFE
+    {appleLayoutTag(219, 8), {1, 2, 33, 34, 5, 6, 3, 4}},
+}};
+
+namespace detail {
+
+// Whether a row names as many labels as its tag has channels, with nothing
+// after them, each placed by appleLabelPositions and no two at one position:
+// what lets every row declare a mask.
+constexpr bool appleLayoutTagRowPlaced(const AppleLayoutTagRow& row) noexcept {
+    const std::size_t count = appleLayoutTagChannels(row.tag);
+    if (count < 1 || count > kMaxPositionedChannels) {
+        return false;
+    }
+    std::array<std::optional<ChannelPosition>, kMaxPositionedChannels> positions{};
+    appleLabelPositions(std::span(row.labels).first(count),
+                        std::span(positions).first(count));
+    std::uint32_t seen = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!positions[i] || (seen & channelBit(*positions[i])) != 0) {
+            return false;
+        }
+        seen |= channelBit(*positions[i]);
+    }
+    return std::ranges::all_of(std::span(row.labels).subspan(count),
+                               [](std::uint32_t label) { return label == 0; });
+}
+
+// Whether no tag has two rows.
+constexpr bool appleLayoutTagsDistinct() noexcept {
+    for (std::size_t i = 0; i < kAppleLayoutTags.size(); ++i) {
+        for (std::size_t j = i + 1; j < kAppleLayoutTags.size(); ++j) {
+            if (kAppleLayoutTags[i].tag == kAppleLayoutTags[j].tag) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+}  // namespace detail
+
+static_assert(std::ranges::all_of(kAppleLayoutTags, detail::appleLayoutTagRowPlaced),
+              "every layout tag row places each of its channels once");
+static_assert(detail::appleLayoutTagsDistinct(), "every layout tag has one row");
+
+/// The labels a layout tag stands for, one per channel in stream order: its
+/// kAppleLayoutTags row. Empty for a tag the table does not hold.
+[[nodiscard]] constexpr std::span<const std::uint32_t>
+appleLayoutTagLabels(std::uint32_t tag) noexcept {
+    const auto row = std::ranges::find(kAppleLayoutTags, tag, &AppleLayoutTagRow::tag);
+    if (row == kAppleLayoutTags.end()) {
+        return {};
+    }
+    return std::span(row->labels).first(appleLayoutTagChannels(tag));
 }
 
 }  // namespace rawform::audio
