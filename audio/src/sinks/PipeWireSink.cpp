@@ -100,16 +100,21 @@
 // realizedDepthBits, for the engine's bit-perfect claim). A PipeWire volume is
 // applied in software by audioconvert at one of two places: on our own stream
 // node (the per-application slider; the stream's control_info events report
-// its softVolumes/softMute/mute controls) or on the target sink node (the
-// device slider when the hardware mixer cannot absorb it; the node's Props
-// param, watched on the same bound proxy as its Format). softVolumes is
-// precisely the multiplier audioconvert applies, so a hardware-mixer volume
-// leaves it at unity and the samples untouched, and the sink reports
-// SystemGain exactly when any soft volume on either node is off unity or a
-// mute is on. The target node's Format also names the sample format the
-// driver is fed, whose depth is the realized depth. Both facts are read by the
-// engine after open/reconfigure and re-read on onOutputAlterationsChanged,
-// which this sink emits whenever either moves.
+// its controls) or on the target sink node (the device slider when the
+// hardware mixer cannot absorb it; the node's Props param, watched on the
+// same bound proxy as its Format). audioconvert multiplies by volume times
+// softVolumes once something has set softVolumes, and by volume times
+// channelVolumes otherwise. On the target node the device's mixer logic
+// sets softVolumes to the share the hardware could not absorb, so softVolumes
+// alone is the test there: a hardware-mixer volume leaves it at unity and the
+// samples untouched, while channelVolumes still holds the slider position.
+// On the stream node nothing sets softVolumes, the slider lands in
+// channelVolumes, and every one of volume, channelVolumes and softVolumes
+// counts. The sink reports SystemGain exactly when a counted volume on either
+// node is off unity or a mute is on. The target node's Format also names the
+// sample format the driver is fed, whose depth is the realized depth. Both
+// facts are read by the engine after open/reconfigure and re-read on
+// onOutputAlterationsChanged, which this sink emits whenever either moves.
 //
 // Output failure: the sink tells the engine when an open session cannot go
 // on, through ISinkEventListener::onOutputFailed, from three places: the
@@ -326,12 +331,17 @@ struct PipeWireSinkImpl {
     // `alterations`, the published mask the engine reads locklessly;
     // driverDepthBits is the target node's Format depth, same discipline as
     // driverFormatRate. Both atomics reset with the watch.
+    // channelOffUnity and masterOffUnity are only ever set on the stream
+    // node; the file header says why the target node reads softVolumes alone.
     struct SoftGain {
-        bool volumeOffUnity = false;  // any softVolumes entry != 1.0
-        bool softMute       = false;
-        bool mute           = false;
+        bool volumeOffUnity  = false;  // any softVolumes entry != 1.0
+        bool channelOffUnity = false;  // any channelVolumes entry != 1.0
+        bool masterOffUnity  = false;  // volume != 1.0
+        bool softMute        = false;
+        bool mute            = false;
         [[nodiscard]] bool any() const noexcept {
-            return volumeOffUnity || softMute || mute;
+            return volumeOffUnity || channelOffUnity || masterOffUnity ||
+                   softMute || mute;
         }
     };
     SoftGain                   targetGain;
@@ -1273,6 +1283,13 @@ void onStreamControlInfo(void* data, std::uint32_t id,
         case SPA_PROP_softVolumes:
             impl->streamGain.volumeOffUnity =
                 anyOffUnity(control->values, control->n_values);
+            break;
+        case SPA_PROP_channelVolumes:
+            impl->streamGain.channelOffUnity =
+                anyOffUnity(control->values, control->n_values);
+            break;
+        case SPA_PROP_volume:
+            impl->streamGain.masterOffUnity = control->values[0] != 1.0f;
             break;
         case SPA_PROP_softMute:
             impl->streamGain.softMute = control->values[0] != 0.0f;
