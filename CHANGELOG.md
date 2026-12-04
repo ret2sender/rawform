@@ -68,6 +68,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   speaker (a 4.0 file's center and rear center no longer go to the rear pair).
 - CAF and AIFF files whose channel layout is stored as a channel bitmap or as
   per-channel descriptions are declared with their real layout.
+- CAF and AIFF files that describe their channels with Apple's rear surround,
+  side surround or top rear speaker labels are declared with those speakers: a
+  7.1 described the way Apple describes it no longer plays its side and rear
+  pairs swapped, and a 7.1.4 is declared with its height speakers.
 - Files whose channels are stored in a non-standard order (CAF and AIFF
   layouts such as center, left, right, and custom orders read by FFmpeg) are
   reordered losslessly to standard speaker order.

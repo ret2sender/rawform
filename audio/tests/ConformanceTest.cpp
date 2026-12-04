@@ -66,6 +66,7 @@
 // decode battery on the same fixtures, so MetadataProbe's read of each file is
 // held to the decoder's facts.
 
+#include "AppleChannelLayouts.h"
 #include "ChannelPositions.h"
 #include "DecoderFactory.h"
 #if RAWFORM_HAVE_FFMPEG
@@ -1284,15 +1285,32 @@ bool writeW64(const std::string& path, std::uint32_t mask,
 }
 
 // CoreAudio's channel labels and channel bitmap bits (CoreAudioBaseTypes.h) for
-// the speakers these fixtures name, and its two layout tags that name speakers
-// one by one rather than by layout.
+// the speakers these fixtures and the label cases name, and its two layout tags
+// that name speakers one by one rather than by layout. Spelled out here rather
+// than taken from AppleChannelLayouts.h, so a wrong value there shows.
 constexpr std::uint32_t kLabelLeft                 = 1;
 constexpr std::uint32_t kLabelRight                = 2;
 constexpr std::uint32_t kLabelCenter               = 3;
+constexpr std::uint32_t kLabelLFEScreen            = 4;
+constexpr std::uint32_t kLabelLeftSurround         = 5;
+constexpr std::uint32_t kLabelRightSurround        = 6;
 constexpr std::uint32_t kLabelCenterSurround       = 9;
 constexpr std::uint32_t kLabelTopCenterSurround    = 12;
+constexpr std::uint32_t kLabelVerticalHeightLeft   = 13;
 constexpr std::uint32_t kLabelVerticalHeightCenter = 14;
+constexpr std::uint32_t kLabelVerticalHeightRight  = 15;
 constexpr std::uint32_t kLabelTopBackLeft          = 16;
+constexpr std::uint32_t kLabelRearSurroundLeft     = 33;
+constexpr std::uint32_t kLabelRearSurroundRight    = 34;
+constexpr std::uint32_t kLabelLeftWide             = 35;
+constexpr std::uint32_t kLabelMono                 = 42;
+constexpr std::uint32_t kLabelLeftTopMiddle        = 49;
+constexpr std::uint32_t kLabelLeftTopRear          = 52;
+constexpr std::uint32_t kLabelCenterTopRear        = 53;
+constexpr std::uint32_t kLabelRightTopRear         = 54;
+constexpr std::uint32_t kLabelLeftSideSurround     = 55;
+constexpr std::uint32_t kLabelRightSideSurround    = 56;
+constexpr std::uint32_t kLabelLeftBackSurround     = 63;
 constexpr std::uint32_t kLabelUnknown              = 0xFFFFFFFFu;
 constexpr std::uint32_t kBitLeft                   = 1u << 0;
 constexpr std::uint32_t kBitRight                  = 1u << 1;
@@ -1305,6 +1323,60 @@ constexpr std::uint32_t kBitRightCenter            = 1u << 7;
 constexpr std::uint32_t kBitCenterSurround         = 1u << 8;
 constexpr std::uint32_t kTagUseChannelDescriptions = 0;
 constexpr std::uint32_t kTagUseChannelBitmap       = 1u << 16;
+
+// Whether a label list, one label per channel, reads as the positions want.
+bool appleLabelsRead(std::initializer_list<std::uint32_t>                  labels,
+                     std::initializer_list<std::optional<ChannelPosition>> want) {
+    std::vector<std::optional<ChannelPosition>> got(labels.size());
+    rawform::audio::appleLabelPositions(std::span(labels.begin(), labels.size()), got);
+    return std::ranges::equal(got, want);
+}
+
+// Apple's label vocabulary: labels 1 to 18 in WAVE bit order, the surround pair
+// read by the whole layout (the side pair beside a rear surround, the back pair
+// otherwise, including beside a center surround), Apple's other names for the
+// table's speakers, and labels that name none of them.
+void checkAppleLabels() {
+    using P = ChannelPosition;
+    for (std::uint32_t label = 1; label <= 18; ++label) {
+        const auto p = rawform::audio::appleLabelPosition(label);
+        if (!p || rawform::audio::channelBit(*p) != (1u << (label - 1))) {
+            std::fprintf(stderr, "  label %u: not WAVE bit %u\n", label, label - 1);
+        }
+        CHECK(p && rawform::audio::channelBit(*p) == (1u << (label - 1)));
+    }
+    CHECK(appleLabelsRead({kLabelLeft, kLabelRight, kLabelCenter, kLabelLFEScreen,
+                           kLabelLeftSurround, kLabelRightSurround,
+                           kLabelRearSurroundLeft, kLabelRearSurroundRight},
+                          {P::FrontLeft, P::FrontRight, P::FrontCenter, P::Lfe,
+                           P::SideLeft, P::SideRight, P::BackLeft, P::BackRight}));
+    CHECK(appleLabelsRead({kLabelLeft, kLabelRight, kLabelCenter, kLabelLFEScreen,
+                           kLabelLeftSurround, kLabelRightSurround},
+                          {P::FrontLeft, P::FrontRight, P::FrontCenter, P::Lfe,
+                           P::BackLeft, P::BackRight}));
+    CHECK(appleLabelsRead({kLabelLeft, kLabelRight, kLabelLeftSurround,
+                           kLabelRightSurround, kLabelRearSurroundLeft},
+                          {P::FrontLeft, P::FrontRight, P::SideLeft, P::SideRight,
+                           P::BackLeft}));
+    CHECK(appleLabelsRead({kLabelLeft, kLabelRight, kLabelCenter, kLabelLFEScreen,
+                           kLabelLeftSurround, kLabelRightSurround,
+                           kLabelCenterSurround},
+                          {P::FrontLeft, P::FrontRight, P::FrontCenter, P::Lfe,
+                           P::BackLeft, P::BackRight, P::BackCenter}));
+    CHECK(appleLabelsRead({kLabelLeftTopRear, kLabelCenterTopRear, kLabelRightTopRear},
+                          {P::TopBackLeft, P::TopBackCenter, P::TopBackRight}));
+    CHECK(appleLabelsRead({kLabelLeft, kLabelRight, kLabelCenter, kLabelLFEScreen,
+                           kLabelRearSurroundLeft, kLabelRearSurroundRight,
+                           kLabelLeftSideSurround, kLabelRightSideSurround},
+                          {P::FrontLeft, P::FrontRight, P::FrontCenter, P::Lfe,
+                           P::BackLeft, P::BackRight, P::SideLeft, P::SideRight}));
+    CHECK(appleLabelsRead({kLabelLeftSideSurround}, {P::SideLeft}));
+    CHECK(appleLabelsRead({kLabelRightSideSurround}, {P::SideRight}));
+    CHECK(appleLabelsRead({kLabelMono}, {P::Mono}));
+    CHECK(appleLabelsRead(
+        {kLabelLeftWide, kLabelLeftTopMiddle, kLabelLeftBackSurround, kLabelUnknown},
+        {std::nullopt, std::nullopt, std::nullopt, std::nullopt}));
+}
 
 // The payload of a CAF or AIFF channel layout chunk (CoreAudio's
 // AudioChannelLayout, big-endian) naming the speakers with a bitmap.
@@ -1392,17 +1464,28 @@ bool writeAiff(const std::string& path, const ByteWriter& layout,
 }
 
 // A fixture write(path) assembles, opened through the factory, which hands
-// these containers to libsndfile. In FFmpeg builds a second copy goes to FFmpeg
-// directly, which reads the same headers on its own, so the two readings of a
-// fixture are held to one answer. Each must report mask and declare the
-// declared positions, with the tones checkLayoutOf expects.
+// these containers to libsndfile. It must report mask and declare the declared
+// positions, with the tones checkLayoutOf expects.
+template <typename Write>
+void checkSndfileByteLayout(const char* name, const char* ext, Write write,
+                            std::uint32_t                          mask,
+                            std::initializer_list<ChannelPosition> declared,
+                            std::initializer_list<ChannelPosition> holds = {}) {
+    const std::string path = std::string("rawform_layout_") + name + ext;
+    CHECK(write(path));
+    checkDecodedLayout(name, path, DecoderKind::Sndfile, mask, declared, holds);
+}
+
+// The same, and in FFmpeg builds a second copy goes to FFmpeg directly, which
+// reads the same headers on its own, so the two readings of a fixture are held
+// to one answer. A fixture FFmpeg reads otherwise goes through
+// checkSndfileByteLayout alone: FFmpeg opens these containers only when
+// libsndfile cannot.
 template <typename Write>
 void checkByteLayout(const char* name, const char* ext, Write write, std::uint32_t mask,
                      std::initializer_list<ChannelPosition> declared,
                      std::initializer_list<ChannelPosition> holds = {}) {
-    const std::string path = std::string("rawform_layout_") + name + ext;
-    CHECK(write(path));
-    checkDecodedLayout(name, path, DecoderKind::Sndfile, mask, declared, holds);
+    checkSndfileByteLayout(name, ext, write, mask, declared, holds);
 #if RAWFORM_HAVE_FFMPEG
     const std::string ffName = std::string("ffmpeg_") + name;
     const std::string ffPath = std::string("rawform_layout_") + ffName + ext;
@@ -1799,6 +1882,7 @@ int main() {
     checkChannelPositions();
     checkDeviceRouting();
     checkChannelOrderBetween();
+    checkAppleLabels();
 
     // The fixture table is positional on purpose: nine columns per row read as a
     // table, and designated initializers would triple the row width.
@@ -2055,6 +2139,70 @@ int main() {
 
         // The same Opus stream under mapping family 255, which defines no order.
         checkOpusUndefinedMapping(vorbis51, p51);
+
+        // CAF and AIFF descriptions with Apple's surround labels. A 7.1 as Apple
+        // describes it (L R C LFE Ls Rs Rls Rrs) holds its side pair at Ls Rs
+        // and its rear pair at Rls Rrs: moved to the default 7.1 order, so with
+        // no mask. A 5.1 names its only surround pair Ls Rs, the back pair.
+        // Atmos 7.1.4 adds the top front pair and the top rear labels, which
+        // are the top back pair. FFmpeg reads Rls Rrs and the top rear labels
+        // as unknown speakers, so those rows go to libsndfile alone; it reads
+        // the 5.1 as 5.1.
+        const std::initializer_list<P> p71 = {P::FrontLeft, P::FrontRight,
+                                              P::FrontCenter, P::Lfe,
+                                              P::BackLeft, P::BackRight,
+                                              P::SideLeft, P::SideRight};
+        const std::initializer_list<P> apple71 = {P::FrontLeft, P::FrontRight,
+                                                  P::FrontCenter, P::Lfe,
+                                                  P::SideLeft, P::SideRight,
+                                                  P::BackLeft, P::BackRight};
+        const std::initializer_list<std::uint32_t> labels71 = {
+            kLabelLeft,         kLabelRight,         kLabelCenter,
+            kLabelLFEScreen,    kLabelLeftSurround,  kLabelRightSurround,
+            kLabelRearSurroundLeft, kLabelRearSurroundRight};
+        const std::initializer_list<std::uint32_t> labels51 = {
+            kLabelLeft,      kLabelRight,        kLabelCenter,
+            kLabelLFEScreen, kLabelLeftSurround, kLabelRightSurround};
+        checkSndfileByteLayout(
+            "caf_desc_71", ".caf",
+            [&](const std::string& p) {
+                return writeCaf(p, descriptionLayout(labels71), apple71);
+            },
+            0, p71);
+        checkSndfileByteLayout(
+            "aiff_desc_71", ".aiff",
+            [&](const std::string& p) {
+                return writeAiff(p, descriptionLayout(labels71), apple71);
+            },
+            0, p71);
+        checkByteLayout(
+            "caf_desc_51", ".caf",
+            [&](const std::string& p) {
+                return writeCaf(p, descriptionLayout(labels51), p51);
+            },
+            0, p51);
+        checkByteLayout(
+            "aiff_desc_51", ".aiff",
+            [&](const std::string& p) {
+                return writeAiff(p, descriptionLayout(labels51), p51);
+            },
+            0, p51);
+        checkSndfileByteLayout(
+            "caf_desc_714", ".caf",
+            [&](const std::string& p) {
+                return writeCaf(
+                    p,
+                    descriptionLayout({kLabelLeft, kLabelRight, kLabelCenter,
+                                       kLabelLFEScreen, kLabelLeftSurround,
+                                       kLabelRightSurround, kLabelRearSurroundLeft,
+                                       kLabelRearSurroundRight, kLabelVerticalHeightLeft,
+                                       kLabelVerticalHeightRight, kLabelLeftTopRear,
+                                       kLabelRightTopRear}),
+                    {P::FrontLeft, P::FrontRight, P::FrontCenter, P::Lfe, P::SideLeft,
+                     P::SideRight, P::BackLeft, P::BackRight, P::TopFrontLeft,
+                     P::TopFrontRight, P::TopBackLeft, P::TopBackRight});
+            },
+            0x2D63F, p714);
     }
 
 #if RAWFORM_HAVE_FFMPEG

@@ -28,6 +28,7 @@
 
 #include "decoders/SndfileDecoder.h"
 
+#include "AppleChannelLayouts.h"
 #include "ChannelPositions.h"
 #include "rawform/audio/Types.h"
 
@@ -282,13 +283,14 @@ constexpr std::size_t kLayoutDescriptionBytes = 20;
 // (CoreAudio's AudioChannelLayout, big-endian). libsndfile reads layout tags
 // only, so it reports no map for these. A bitmap's bits are the
 // WAVEFORMATEXTENSIBLE bits, and it names its channels in ascending bit order.
-// Labels 1 to 18 are the same speakers in the same order; any other label names
-// a speaker with no such bit. False for any other tag, or for a layout that
-// names a different number of channels.
+// Descriptions name one label per channel, read as one layout
+// (appleLabelPositions), so a surround pair takes its place from the labels
+// beside it; a label that names none of the table's speakers gives 0. False for
+// any other tag, or for a layout that names a different number of channels.
 bool appleLayoutSpeakers(std::span<const unsigned char> payload,
                          std::span<std::uint64_t>       speakers) {
     const std::size_t count = speakers.size();
-    if (payload.size() < kLayoutHeaderBytes) {
+    if (payload.size() < kLayoutHeaderBytes || count > kMaxPositionedChannels) {
         return false;
     }
     const std::uint32_t tag = be32(payload.data());
@@ -310,11 +312,18 @@ bool appleLayoutSpeakers(std::span<const unsigned char> payload,
             payload.size() < kLayoutHeaderBytes + count * kLayoutDescriptionBytes) {
             return false;
         }
+        std::array<std::uint32_t, kMaxPositionedChannels>                  labels{};
+        std::array<std::optional<ChannelPosition>, kMaxPositionedChannels> positions{};
         for (std::size_t c = 0; c < count; ++c) {
-            const std::uint32_t label =
+            labels[c] =
                 be32(payload.data() + kLayoutHeaderBytes + c * kLayoutDescriptionBytes);
-            speakers[c] = label >= 1 && label <= 18 ? std::uint64_t{1} << (label - 1) : 0;
         }
+        appleLabelPositions(std::span(labels).first(count),
+                            std::span(positions).first(count));
+        std::ranges::transform(std::span(positions).first(count), speakers.begin(),
+                               [](const std::optional<ChannelPosition>& p) {
+                                   return p ? std::uint64_t{channelBit(*p)} : 0;
+                               });
         return true;
     }
     return false;
