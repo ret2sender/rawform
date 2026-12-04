@@ -51,11 +51,12 @@
 //     on any CoreAudio failure; either way the Engine falls back to
 //     close()+open(), and close() copes with a partly-retuned unit.
 //
-//   - bitPerfect() reports the honest MEASURED outcome from the AUHAL output
-//     scope (the rate the unit actually clocks at). This is the authority on
-//     whether playback is truly bit-perfect, overriding the decision's
-//     prediction, because a device can accept a rate set, report success at
-//     every layer, then misclock with no programmatic signal. open() and
+//   - measuredDeviceRateHz() reports the honest MEASURED rate from the AUHAL
+//     output scope (the rate the unit actually clocks at). The engine takes it
+//     as the authority on whether the device clocks the source rate,
+//     overriding the decision's prediction, because a device can accept a
+//     rate set, report success at every layer, then misclock with no
+//     programmatic signal. open() and
 //     reconfigure() log the device, the executed decision, and the measured
 //     outcome so the result is visible rather than inferred. Right after one
 //     of our own switches the scope can still report the device's previous
@@ -187,13 +188,11 @@ struct CoreAudioSinkImpl {
     IPullSource*  source       = nullptr;  // non-owning
     std::size_t   channels     = 0;
     AudioFormat   working{};               // the SOURCE format we pull at
-    // deviceRate and bitPerfect are ATOMIC because of the event machinery: the
-    // nominal-rate property listener updates them from CoreAudio's notification
-    // thread when the world changes the rate underneath us, while bitPerfect() and
-    // measuredDeviceRateHz() read them lock-free (and noexcept) on the engine
-    // thread.
+    // deviceRate is ATOMIC because of the event machinery: the nominal-rate
+    // property listener updates it from CoreAudio's notification thread when
+    // the world changes the rate underneath us, while measuredDeviceRateHz()
+    // reads it lock-free on the engine thread.
     std::atomic<double> deviceRate{0.0}; // AUHAL output-scope rate, measured
-    std::atomic<bool>   bitPerfect{false}; // measured: output scope == source rate
     bool          opened       = false;
     bool          started      = false;
     ILogOutput*   logOut       = nullptr; // non-owning line logger
@@ -955,9 +954,6 @@ OSStatus onDeviceRateEvent(AudioObjectID objectId, UInt32 /*nAddrs*/,
         return noErr;  // our own set landing, late or repeated; no event
     }
     impl->deviceRate.store(newRate, std::memory_order_relaxed);
-    impl->bitPerfect.store(
-        ratesEqual(newRate, static_cast<double>(impl->working.sampleRate)),
-        std::memory_order_relaxed);
     std::fprintf(stderr,
                  "CoreAudioSink: external device rate change to %.0f Hz "
                  "(rate debt forgiven)\n",
@@ -1379,7 +1375,6 @@ bool CoreAudioSink::open(const AudioFormat& sourceFormat,
     m_impl->deviceRate.store(auhalDeviceRate, std::memory_order_relaxed);
     const bool openBitPerfect =
         ratesEqual(auhalDeviceRate, sourceFormat.sampleRate);
-    m_impl->bitPerfect.store(openBitPerfect, std::memory_order_relaxed);
 
     sinkLog(m_impl->logOut,
             "CoreAudioSink: source %u Hz, device %.0f Hz -> %s",
@@ -1509,7 +1504,6 @@ bool CoreAudioSink::reconfigure(const AudioFormat& sourceFormat,
     m_impl->deviceRate.store(auhalDeviceRate, std::memory_order_relaxed);
     const bool retunedBitPerfect =
         ratesEqual(auhalDeviceRate, sourceFormat.sampleRate);
-    m_impl->bitPerfect.store(retunedBitPerfect, std::memory_order_relaxed);
 
     sinkLog(m_impl->logOut,
             "CoreAudioSink: source %u Hz, device %.0f Hz -> %s",
@@ -1666,10 +1660,6 @@ AudioFormat CoreAudioSink::currentFormat() const {
     return m_impl->working;
 }
 
-bool CoreAudioSink::bitPerfect() const noexcept {
-    return m_impl->bitPerfect.load(std::memory_order_relaxed);
-}
-
 // ---------------------------------------------------------------------------
 // The crash-recovery restore. Runs pre-injection with no logger
 // installed, so diagnostics go to stderr; the owner narrates to its own
@@ -1758,8 +1748,8 @@ void CoreAudioSink::setEventListener(ISinkEventListener* listener) {
 // ---------------------------------------------------------------------------
 // The sink-console seams. setLogOutput just parks the non-owning pointer;
 // the Engine installs itself at injection and outlives this sink, so no
-// lifetime dance is needed here. measuredDeviceRateHz exposes the same AUHAL
-// output-scope measurement bitPerfect() is derived from, rounded to the
+// lifetime dance is needed here. measuredDeviceRateHz exposes the AUHAL
+// output-scope measurement the open-time log line judges, rounded to the
 // nearest Hz (the scope reports a double; nominal rates are integers in
 // practice, and the RateManager side of the comparison is integral), gated on
 // opened so a closed sink honestly reports "no measurement" rather than a

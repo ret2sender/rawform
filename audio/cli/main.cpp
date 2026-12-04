@@ -400,11 +400,12 @@ int runProbe(const std::string& path) {
 #if RAWFORM_HAVE_COREAUDIO || RAWFORM_HAVE_PIPEWIRE
 
 // The one platform seam in this file. The transport code below is sink-
-// agnostic: it constructs a sink, hands ownership to the engine, and reads the
-// two measured facts both platform sinks expose identically (currentFormat and
-// bitPerfect). One alias therefore covers every construction site, and the
-// capability defines are mutually exclusive by construction (CoreAudio is
-// Apple-only, PipeWire is non-Apple UNIX), so exactly one branch exists.
+// agnostic: it constructs a sink and hands ownership to the engine, and every
+// fact it reports about the output comes from the engine, which composes the
+// sink's measurements with its own. One alias therefore covers every
+// construction site, and the capability defines are mutually exclusive by
+// construction (CoreAudio is Apple-only, PipeWire is non-Apple UNIX), so
+// exactly one branch exists.
 #if RAWFORM_HAVE_COREAUDIO
 using PlatformSink = rawform::audio::CoreAudioSink;
 #else
@@ -413,6 +414,9 @@ using PlatformSink = rawform::audio::PipeWireSink;
 
 using rawform::audio::AudioDeviceInfo; // RunRates' --device resolution
 using rawform::audio::Engine;
+using rawform::audio::hasAlteration;
+using rawform::audio::OutputAlteration;
+using rawform::audio::OutputAlterations;
 using rawform::audio::RateDecision;
 using rawform::audio::RateManager;
 using rawform::audio::RateMode;
@@ -590,11 +594,52 @@ const char* stateName(State s) noexcept {
     return "?";
 }
 
+// The Output line's verdict: every alteration the engine reports, each with the
+// figure that explains it, so a terminal reader gets the whole claim rather
+// than the player bar's single phrase. Semicolons join the parts because the
+// depth part holds a comma. The depth figure follows the player bar: the
+// device's depth when it is the narrower one, otherwise the 24 bits the
+// float32 pipeline preserves.
+std::string outcomeVerdict(OutputAlterations mask, std::uint32_t sourceRateHz,
+                           std::uint16_t sourceBits, std::uint16_t deviceBits) {
+    if (mask == 0) {
+        return "bit-perfect";
+    }
+    std::string out;
+    const auto add = [&out](const std::string& part) {
+        if (!out.empty()) {
+            out += "; ";
+        }
+        out += part;
+    };
+    if (hasAlteration(mask, OutputAlteration::Resampled)) {
+        add("resampled from " + std::to_string(sourceRateHz) + " Hz");
+    }
+    if (hasAlteration(mask, OutputAlteration::SystemGain)) {
+        add("system volume or mute");
+    }
+    if (hasAlteration(mask, OutputAlteration::ReducedDepth)) {
+        const bool deviceShallower = deviceBits > 0 && deviceBits < sourceBits;
+        const unsigned shown = deviceShallower ? deviceBits : 24u;
+        add(std::to_string(sourceBits) + "-bit source, " + std::to_string(shown) +
+            "-bit output");
+    }
+    return out;
+}
+
 // Prints the engine's notifications. Fired on the engine thread; the writes here
 // are atomics the main loop reads to know when a track has started or the run
 // has ended (so the one-shot loop never mistakes the initial Stopped for a
 // finish, and never spins forever when an open fails). It also keeps the current
 // track's duration so a position readout can render "m:ss / m:ss".
+//
+// The Output line is the engine's device outcome, the same claim the player bar
+// makes: printed with each track announcement, where the engine guarantees the
+// pull set describes that track, and again whenever the outcome changes under a
+// playing track. That is the only output fact printed, so onInfo stays
+// unoverridden: the sinks already write their own lines to stderr, the
+// engine's outcome notices would repeat the Output line, and the one-shot
+// closing line sums the underruns it reports.
 //
 // The live in-place position readout (a leading carriage return, no newline, so
 // 10 Hz updates do not flood the scrollback) is for the ONE-SHOT play mode,
@@ -616,6 +661,8 @@ public:
     void onTrackChanged(const TrackInfo& t) override {
         m_durationFrames.store(t.totalFrames, std::memory_order_relaxed);
         m_rate.store(t.format.sampleRate, std::memory_order_relaxed);
+        m_channels.store(t.format.channels, std::memory_order_relaxed);
+        m_sourceBits.store(t.source.bitsPerSample, std::memory_order_relaxed);
         endPosLine();
         std::printf("[track] %s  (%s via %s, %u kbps, %u Hz, %u ch, %s)\n",
                     t.path.c_str(),
@@ -625,6 +672,15 @@ public:
                     t.format.sampleRate,
                     static_cast<unsigned>(t.format.channels),
                     durationString(t.totalFrames, t.format.sampleRate).c_str());
+        // The engine publishes the outcome before it announces the track, so
+        // these reads describe the track just printed. A zero rate means no
+        // device is open, and there is no outcome to report.
+        if (m_engine != nullptr) {
+            const std::uint32_t deviceRate = m_engine->outputDeviceRateHz();
+            if (deviceRate != 0) {
+                printOutcome(deviceRate, m_engine->outputAlterations());
+            }
+        }
         std::fflush(stdout);
         // Keep the interactive playlist cursor on the track now playing. Fires on
         // the engine thread, including each gapless auto-advance, so navigation
@@ -654,6 +710,19 @@ public:
         m_errored.store(true, std::memory_order_relaxed);
         endPosLine();
         std::fprintf(stderr, "[error] %s\n", message.c_str());
+    }
+
+    // A system volume, a device depth or the device rate moved under a playing
+    // track; without this line the one printed at the announcement would stand
+    // as a stale claim.
+    void onDeviceOutcomeChanged(std::uint32_t deviceRateHz, bool /*bitPerfect*/,
+                                OutputAlterations alterations) override {
+        if (deviceRateHz == 0) {
+            return;
+        }
+        endPosLine();
+        printOutcome(deviceRateHz, alterations);
+        std::fflush(stdout);
     }
 
     // The reply to `devices`. Print the numbered listing and keep the
@@ -712,9 +781,9 @@ public:
     // once before playback starts; left null for one-shot play mode.
     void setPlaylist(PlaylistState* pl) noexcept { m_playlist = pl; }
 
-    // Attach the engine so the live readout can pull the moment-to-moment decode
-    // bitrate. Set once before playback; left null in modes that do
-    // not paint the live readout.
+    // Attach the engine so the Output line can pull the device outcome and the
+    // live readout the moment-to-moment decode bitrate. Set once before
+    // playback, in both transport modes.
     void setEngine(const Engine* e) noexcept { m_engine = e; }
 
     std::uint64_t durationFrames() const noexcept {
@@ -727,6 +796,20 @@ public:
     bool errored()    const noexcept { return m_errored.load(std::memory_order_relaxed); }
 
 private:
+    // Engine thread only, like both callers. The device depth is pulled here
+    // rather than passed in because the mid-track notification does not carry
+    // it; the engine publishes it before notifying, so the read is current.
+    void printOutcome(std::uint32_t deviceRateHz, OutputAlterations mask) const {
+        const std::uint16_t deviceBits =
+            (m_engine != nullptr) ? m_engine->outputDepthBits() : std::uint16_t{0};
+        const std::string verdict =
+            outcomeVerdict(mask, m_rate.load(std::memory_order_relaxed),
+                           m_sourceBits.load(std::memory_order_relaxed), deviceBits);
+        std::printf("Output:      %u Hz, %u ch (%s)\n", deviceRateHz,
+                    static_cast<unsigned>(m_channels.load(std::memory_order_relaxed)),
+                    verdict.c_str());
+    }
+
     std::atomic<bool>          m_everPlayed{false};
     std::atomic<bool>          m_errored{false};
     std::atomic<bool>          m_posPending{false};
@@ -735,8 +818,10 @@ private:
     std::atomic<bool>          m_liveReadout{false};
     std::atomic<std::uint64_t> m_durationFrames{0};
     std::atomic<std::uint32_t> m_rate{0};
+    std::atomic<std::uint16_t> m_channels{0};
+    std::atomic<std::uint16_t> m_sourceBits{0};
     PlaylistState*             m_playlist = nullptr;  // null in one-shot play
-    const Engine*              m_engine   = nullptr;  // for the live bitrate readout
+    const Engine*              m_engine   = nullptr;  // outcome and live bitrate pulls
 };
 
 // One-shot: enqueue one file, play, and wait for natural completion (queue
@@ -750,23 +835,14 @@ int runPlay(const std::string& inputPath, PlayRateFlag rateFlag) {
     CliListener  listener;
     engine.setListener(&listener);
     engine.setRateMode(toRateMode(rateFlag)); // Policy is engine-owned now
-    listener.setEngine(&engine);    // Live bitrate for the readout
+    listener.setEngine(&engine);    // Outcome and live bitrate pulls
     listener.setLiveReadout(true);  // one-shot play has no prompt; show the live readout
-
-    // Capture the sink pointer before handing ownership to the engine, so we can
-    // report the granted device format once playback is up. Reading it after we
-    // observe Playing is safe: the engine opens the sink and then publishes
-    // Playing with a release store, so the acquire load of state() that lets us
-    // through orders the sink's open writes ahead of our read.
-    auto          sink    = std::make_unique<PlatformSink>();
-    PlatformSink* sinkPtr = sink.get();
-    engine.setSink(std::move(sink));
+    engine.setSink(std::make_unique<PlatformSink>());
 
     engine.enqueue(inputPath);
     engine.play();
 
-    bool printedOutput = false;
-    bool interrupted   = false;
+    bool interrupted = false;
     for (;;) {
         if (g_interrupted.load(std::memory_order_relaxed)) {
             interrupted = true;
@@ -777,15 +853,6 @@ int runPlay(const std::string& inputPath, PlayRateFlag rateFlag) {
             return 1;
         }
         const State s = engine.state();
-        if (s == State::Playing && !printedOutput) {
-            listener.endPosLine();
-            const AudioFormat granted = sinkPtr->currentFormat();
-            std::printf("Output:      %u Hz, %u ch (%s)\n", granted.sampleRate,
-                        static_cast<unsigned>(granted.channels),
-                        sinkPtr->bitPerfect() ? "bit-perfect" : "resampled by device");
-            std::fflush(stdout);
-            printedOutput = true;
-        }
         // Completion: we played and the engine has settled back to Stopped.
         if (listener.everPlayed() && s == State::Stopped) {
             break;
@@ -846,6 +913,7 @@ int runInteractive(PlayRateFlag rateFlag) {
     CliListener   listener;
     PlaylistState playlist;
     listener.setPlaylist(&playlist);
+    listener.setEngine(&engine);  // Outcome pulls; the live readout stays off
     engine.setListener(&listener);
     engine.setRateMode(toRateMode(rateFlag)); // Policy is engine-owned now
     engine.setSink(std::make_unique<PlatformSink>());

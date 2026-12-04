@@ -41,6 +41,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   instead of silently falling back to another Qt.
 - The engine CLI's usage text names `device` as an alias of `rates`, and the
   `--no-gapless` flag of `play` and `interactive`.
+- The engine CLI's `Output:` line reports the device's rate and what alters
+  the samples on the way to it (resampling from the source rate, a system
+  volume or mute, a reduced bit depth), for each track in `play` and
+  `interactive`, and again when it changes during a track.
 - `docs/macos-audio.md` describes how multichannel output follows the
   device's speaker configuration.
 

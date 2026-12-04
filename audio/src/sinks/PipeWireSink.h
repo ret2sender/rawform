@@ -180,14 +180,6 @@ public:
     void close() override;
     [[nodiscard]] AudioFormat currentFormat() const override;
 
-    /// The measured counterpart to CoreAudioSink::bitPerfect(), same semantics:
-    /// true when the graph is clocking exactly the source sample rate AND
-    /// the target node's realized driver format agrees with the graph, per
-    /// the driver-format watch below. False means PipeWire is resampling,
-    /// either in the graph or on the driver's last mile. The CLI's Output line
-    /// reads this through the platform-sink alias.
-    [[nodiscard]] bool bitPerfect() const noexcept;
-
     /// Sink-console seams, mirroring CoreAudioSink. setLogOutput stores the
     /// non-owning line logger; every diagnostic this sink prints goes to BOTH
     /// stderr and the logger. measuredDeviceRateHz reports the graph rate the

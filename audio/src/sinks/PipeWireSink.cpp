@@ -298,9 +298,10 @@ struct PipeWireSinkImpl {
     // resample the last mile BELOW the graph clock. The watch closes that gap:
     // a bound proxy on the resolved TARGET NODE with a Format param
     // subscription, so the driver's realized format is a live fact.
-    // driverFormatRate is that fact (atomic: read locklessly by bitPerfect());
-    // everything else is loop-lock-guarded plain state (the handler runs with
-    // the lock held during dispatch, the engine entry points take it).
+    // driverFormatRate is that fact (atomic, though every access also holds
+    // the loop lock); everything else is loop-lock-guarded plain state (the
+    // handler runs with the lock held during dispatch, the engine entry points
+    // take it).
     //
     // watchArmed gates EMISSION, not collection: open()/reconfigure() keep it
     // false through their own commanded transitions (a reclock makes the
@@ -1141,8 +1142,8 @@ struct pw_node_events makeDriverNodeEvents() {
 const struct pw_node_events kDriverNodeEvents = makeDriverNodeEvents();
 
 // Tear the watch down: unhook, destroy the bound proxy, clear every fact it
-// produced. driverFormatRate resets too, so bitPerfect() never judges a fresh
-// open against a dead device's format. Loop lock held.
+// produced. driverFormatRate resets too, so the boundary reconcile never judges
+// a fresh open against a dead device's format. Loop lock held.
 void disarmDriverFormatWatchLocked(PipeWireSinkImpl* impl) {
     if (impl->driverWatchBound) {
         spa_hook_remove(&impl->driverWatchListener);
@@ -2291,20 +2292,6 @@ void PipeWireSink::close() {
 // ---------------------------------------------------------------------------
 AudioFormat PipeWireSink::currentFormat() const {
     return m_impl->working;
-}
-
-bool PipeWireSink::bitPerfect() const noexcept {
-    const std::uint32_t measured =
-        m_impl->measuredRate.load(std::memory_order_relaxed);
-    // The graph clocking the source rate is necessary but no longer
-    // sufficient; the driver's realized format (the watch's live fact) must
-    // agree with the graph, or the last mile is resampling below the clock.
-    // 0 means no watch or no fact yet, which honestly degrades to the
-    // graph-only judgment this method always made.
-    const std::uint32_t driver =
-        m_impl->driverFormatRate.load(std::memory_order_relaxed);
-    return measured != 0 && measured == m_impl->working.sampleRate &&
-           (driver == 0 || driver == measured);
 }
 
 // ---------------------------------------------------------------------------

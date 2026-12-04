@@ -48,10 +48,10 @@
 // and to what rate the device should switch; the Engine hands the result to
 // open() or reconfigure() as a RateDecision; this sink EXECUTES it and never
 // re-derives it. What stays here is inherently device-side: capabilities()
-// reads what the target device can do, bitPerfect() reports the MEASURED
-// outcome after negotiation (a device can accept a rate set and still misclock,
-// and only the readback knows), and the restore of a borrowed nominal rate is
-// device mechanics owned by this file.
+// reads what the target device can do, measuredDeviceRateHz() reports the
+// MEASURED rate after negotiation (a device can accept a rate set and still
+// misclock, and only the readback knows), and the restore of a borrowed
+// nominal rate is device mechanics owned by this file.
 //
 // The session model: open() acquires the device and starts a rate ledger
 // (the device's rate at that moment is the original); reconfigure() retunes
@@ -165,14 +165,6 @@ public:
     void               close() override;
     [[nodiscard]] AudioFormat currentFormat() const override;
 
-    /// The measured-outcome diagnostic: true when the hardware reached
-    /// the exact source sample rate (the AUHAL output scope clocks at the source
-    /// rate). False means the device is resampling, whether the policy planned it
-    /// (resampleNeeded) or a forced switch did not truly take. This MEASURED value
-    /// overrides the RateDecision's PREDICTED resampleNeeded for "was it really
-    /// bit-perfect" reporting.
-    [[nodiscard]] bool bitPerfect() const noexcept;
-
     /// The sink-console seams. setLogOutput stores the non-owning line logger;
     /// every diagnostic this sink prints (the decision-execution lines, the
     /// measured-outcome line, the close-time restore, and the open-path OSStatus
@@ -180,8 +172,9 @@ public:
     /// measuredDeviceRateHz reports the AUHAL output-scope rate measured at the
     /// last successful open or reconfigure (after an external rate change, the
     /// nominal rate the device reports), rounded to the nearest Hz, or 0 while
-    /// not open; bitPerfect() is derived from the same value, and it is exposed
-    /// portably for the Engine's outcome publication.
+    /// not open. It is the Engine's authority for the outcome it publishes: this
+    /// MEASURED rate overrides the RateDecision's PREDICTED resampleNeeded,
+    /// whether the policy planned a resample or a forced switch did not take.
     void          setLogOutput(ILogOutput* out) override;
     [[nodiscard]] std::uint32_t measuredDeviceRateHz() const override;
 
