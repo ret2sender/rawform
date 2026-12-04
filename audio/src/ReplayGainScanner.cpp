@@ -40,8 +40,9 @@
 // layout that has none. Every other speaker weighs 1.0, front, center and height
 // alike, and so does a back pair behind a side pair, as in 7.1, where it sits at
 // +-135 degrees. A stream with no positions (beyond 8 channels, without a mask
-// naming every speaker) keeps libebur128's default map, which weighs channels by
-// index.
+// naming every speaker) counts every channel at 1.0, since nothing says which one
+// is an LFE or a surround; libebur128's own default would weigh only its first six
+// channels, by index.
 
 #include "rawform/audio/ReplayGainScanner.h"
 
@@ -67,6 +68,10 @@ namespace {
 // the DSP, small enough that cancel latency stays well under a frame of UI time:
 // 8192 frames is under 0.2 s of audio at 44.1 kHz.
 constexpr std::size_t kChunkFrames = 8192;
+
+// The libebur128 channel type of a channel with no position: weight 1.0. CENTER
+// names no side, and libebur128 weighs it as it weighs any front speaker.
+constexpr int kUnpositionedChannel = EBUR128_CENTER;
 
 // The libebur128 channel type for a speaker, by its ITU position, which sets its
 // weight. hasSidePair says whether the stream also carries SL and SR, which
@@ -171,15 +176,17 @@ ReplayGainScanner::Status ReplayGainScanner::addTrack(
     }
 
     // Each channel takes its speaker's type, so it carries its own BS.1770
-    // weight; with no positions, libebur128's default map stays.
+    // weight. A stream with no positions lists none, so all of its channels
+    // count alike.
     const ChannelPositionList positions = channelPositionsFor(fmt);
     const bool hasSidePair =
         std::ranges::find(positions, ChannelPosition::SideLeft) != positions.end() &&
         std::ranges::find(positions, ChannelPosition::SideRight) != positions.end();
-    for (std::size_t i = 0; i < positions.size(); ++i) {
-        if (ebur128_set_channel(st, static_cast<unsigned int>(i),
-                                ebur128ChannelFor(positions[i], hasSidePair)) !=
-            EBUR128_SUCCESS) {
+    for (unsigned int i = 0; i < channels; ++i) {
+        const int type = i < positions.size()
+                             ? ebur128ChannelFor(positions[i], hasSidePair)
+                             : kUnpositionedChannel;
+        if (ebur128_set_channel(st, i, type) != EBUR128_SUCCESS) {
             if (error) {
                 *error = "ebur128_set_channel failed";
             }

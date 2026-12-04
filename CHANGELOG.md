@@ -101,9 +101,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   the configuration's other surround pair, not on other outputs or none.
 - ReplayGain scans weigh each channel of a multichannel file by its speaker,
   as BS.1770 does: the LFE no longer counts, and side, height and
-  front-of-center speakers do. Rescanning a multichannel file may change its
-  values, as may rescanning a file whose channels are now reordered; tags
-  already written stay until the file is scanned again.
+  front-of-center speakers do. A file of more than 8 channels that does not
+  name its speakers counts every channel alike, instead of only five of
+  them. Rescanning a multichannel file may change its values, as may
+  rescanning a file whose channels are now reordered; tags already written
+  stay until the file is scanned again.
 - macOS: the window styling stops watching the window and the title-bar
   double-click preference once the window closes or the application quits,
   and applies a preference change on the main thread.
