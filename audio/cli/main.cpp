@@ -635,8 +635,10 @@ std::string outcomeVerdict(OutputAlterations mask, std::uint32_t sourceRateHz,
 //
 // The Output line is the engine's device outcome, the same claim the player bar
 // makes: printed with each track announcement, where the engine guarantees the
-// pull set describes that track, and again whenever the outcome changes under a
-// playing track. That is the only output fact printed, so onInfo stays
+// pull set describes that track, and again whenever the line would read
+// differently under a playing track. The engine republishes on changes the
+// line does not show (a device depth that reduces nothing), so the comparison
+// is on the printed text. That is the only output fact printed, so onInfo stays
 // unoverridden: the sinks already write their own lines to stderr, the
 // engine's outcome notices would repeat the Output line, and the one-shot
 // closing line sums the underruns it reports.
@@ -675,10 +677,12 @@ public:
         // The engine publishes the outcome before it announces the track, so
         // these reads describe the track just printed. A zero rate means no
         // device is open, and there is no outcome to report.
+        m_lastOutcome.clear();
         if (m_engine != nullptr) {
             const std::uint32_t deviceRate = m_engine->outputDeviceRateHz();
             if (deviceRate != 0) {
-                printOutcome(deviceRate, m_engine->outputAlterations());
+                m_lastOutcome = outcomeLine(deviceRate, m_engine->outputAlterations());
+                std::fputs(m_lastOutcome.c_str(), stdout);
             }
         }
         std::fflush(stdout);
@@ -720,16 +724,30 @@ public:
         if (deviceRateHz == 0) {
             return;
         }
+        std::string line = outcomeLine(deviceRateHz, alterations);
+        if (line == m_lastOutcome) {
+            return;
+        }
         endPosLine();
-        printOutcome(deviceRateHz, alterations);
+        std::fputs(line.c_str(), stdout);
         std::fflush(stdout);
+        m_lastOutcome = std::move(line);
     }
 
     // The reply to `devices`. Print the numbered listing and keep the
     // ids so `device <n>` can map an index back to a persistent id. Fires on
-    // the engine thread, like everything here.
+    // the engine thread, like everything here. The engine also pushes a fresh
+    // list on its own whenever the sink's inventory changes, several times as
+    // a PipeWire connection settles; those are dropped, so the output stays
+    // readable and `device <n>` always maps to the listing last shown.
     void onOutputDevices(
         const std::vector<rawform::audio::AudioDeviceInfo>& devices) override {
+        // Only this thread decrements, so the check and the decrement cannot
+        // race each other; a request posted in between only adds.
+        if (m_devicesRequested.load(std::memory_order_relaxed) == 0) {
+            return;
+        }
+        m_devicesRequested.fetch_sub(1, std::memory_order_relaxed);
         endPosLine();
         {
             std::lock_guard<std::mutex> lock(m_devMtx);
@@ -748,6 +766,12 @@ public:
             std::puts("  (select with: device <n>, or device default)");
         }
         std::fflush(stdout);
+    }
+
+    // Called by the `devices` command before it asks the engine, so the reply
+    // is told apart from the engine's own pushes.
+    void noteDevicesRequested() noexcept {
+        m_devicesRequested.fetch_add(1, std::memory_order_relaxed);
     }
 
     // Index (1-based, from the printed listing) -> persistent id; empty when
@@ -799,15 +823,17 @@ private:
     // Engine thread only, like both callers. The device depth is pulled here
     // rather than passed in because the mid-track notification does not carry
     // it; the engine publishes it before notifying, so the read is current.
-    void printOutcome(std::uint32_t deviceRateHz, OutputAlterations mask) const {
+    [[nodiscard]] std::string outcomeLine(std::uint32_t     deviceRateHz,
+                                          OutputAlterations mask) const {
         const std::uint16_t deviceBits =
             (m_engine != nullptr) ? m_engine->outputDepthBits() : std::uint16_t{0};
-        const std::string verdict =
-            outcomeVerdict(mask, m_rate.load(std::memory_order_relaxed),
-                           m_sourceBits.load(std::memory_order_relaxed), deviceBits);
-        std::printf("Output:      %u Hz, %u ch (%s)\n", deviceRateHz,
-                    static_cast<unsigned>(m_channels.load(std::memory_order_relaxed)),
-                    verdict.c_str());
+        return "Output:      " + std::to_string(deviceRateHz) + " Hz, " +
+               std::to_string(m_channels.load(std::memory_order_relaxed)) +
+               " ch (" +
+               outcomeVerdict(mask, m_rate.load(std::memory_order_relaxed),
+                              m_sourceBits.load(std::memory_order_relaxed),
+                              deviceBits) +
+               ")\n";
     }
 
     std::atomic<bool>          m_everPlayed{false};
@@ -815,6 +841,8 @@ private:
     std::atomic<bool>          m_posPending{false};
     mutable std::mutex         m_devMtx; // guards the last `devices` listing
     std::vector<rawform::audio::AudioDeviceInfo> m_devices;
+    std::atomic<int>           m_devicesRequested{0}; // `devices` replies still owed
+    std::string                m_lastOutcome;  // engine thread only; "" = none shown
     std::atomic<bool>          m_liveReadout{false};
     std::atomic<std::uint64_t> m_durationFrames{0};
     std::atomic<std::uint32_t> m_rate{0};
@@ -1111,6 +1139,7 @@ int runInteractive(PlayRateFlag rateFlag) {
             }
             relSeek((cmd[0] == '>') ? magnitude : -magnitude);
         } else if (cmd == "devices") {
+            listener.noteDevicesRequested();
             engine.requestOutputDevices();
         } else if (cmd == "device") {
             // device <n> picks from the last `devices` listing; `device
