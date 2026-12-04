@@ -31,11 +31,25 @@ The player bar reports the measured outcome, not the request: "(Bit
 Perfect)" when the device clocks the track's rate (read back from the unit
 after initialization, because a device can accept a rate set and still
 settle elsewhere), "(Resampled to N Hz)" when it does not. On this backend
-the claim covers the rate, rawform's own gain (unity), and a source above
-24 bits (reported as "(32-bit source, 24-bit output)", the float32
-pipeline's limit); the system volume slider and the device's physical
-stream format are not watched yet, so a macOS volume below full is not
-reflected in the claim the way a PipeWire soft volume is on Linux.
+the claim also covers rawform's own gain (unity), the output device's
+volume, and its bit depth:
+
+- The device's volume counts when it is below full, when its balance is off
+  center (on a device with a volume control per channel), or when it is
+  muted; the player bar then reads "(Volume Adjusted by System)". CoreAudio
+  does not say whether a device applies its volume to the samples or turns
+  down its analog output, so any volume below full counts, and the claim is
+  conservative on a device that does the latter. A device with no volume
+  control counts nothing.
+- The depth is the physical format of the device's output stream, the one
+  Audio MIDI Setup shows. A float format, which the built-in speakers use,
+  carries any source's depth; a device set to an integer format with fewer
+  bits than the track reads "(24-bit source, 16-bit output)". A source above
+  24 bits is reported as "(32-bit source, 24-bit output)", the float32
+  pipeline's limit.
+
+Either change, made while a track plays, shows in the player bar within a
+moment.
 
 ## Output devices
 

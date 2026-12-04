@@ -100,26 +100,49 @@
 // Devices and events. The sink resolves its target device through a pin set by
 // selectDevice(), or the system default when no pin is set. Two system-wide
 // property listeners live for the sink's whole life and report default-device
-// and device-list changes to the engine; three more are installed per open()
-// on the bound device: the nominal-rate watch above, the liveness watch
+// and device-list changes to the engine; the rest are installed per open() on
+// the bound device: the nominal-rate watch above, the liveness watch
 // (kAudioDevicePropertyDeviceIsAlive going false is the device unplugged or
-// lost across a sleep), and the IO overload watch (a stderr breadcrumb; the
-// audible side shows up in the engine's underrun report). A dead device is
-// reported as an output failure, which ends the session, ONLY when it was
-// pinned: the user chose it, and nothing else is the right place to play. A
-// device the sink was bound to by following the system default is a different
-// matter: the system is about to name a new default (unplugging headphones
-// makes the speakers the default), that change arrives through the system
-// listener, and the engine's reaction to it is the reopen at position that
-// moves playback over. Ending the session first would strand the player in
-// Stopped before that reopen can happen, so the liveness watch stays quiet
-// for a default-followed device and lets the default change do the moving.
-// Should no default change follow (the last device in the system went away),
-// the engine's output stall watchdog ends the session. All listener callbacks
-// arrive on CoreAudio's own threads and never touch the render path; every
-// call they make into the engine's event channel runs under the state mutex,
-// so detaching the listener (setEventListener(nullptr)) fences a call in
-// flight, which is what lets the engine destroy this sink safely at shutdown.
+// lost across a sleep), the IO overload watch (a stderr breadcrumb; the
+// audible side shows up in the engine's underrun report), and the alteration
+// watches of the next paragraph. A dead device is reported as an output
+// failure, which ends the session, ONLY when it was pinned: the user chose
+// it, and nothing else is the right place to play. A device the sink was
+// bound to by following the system default is a different matter: the system
+// is about to name a new default (unplugging headphones makes the speakers the
+// default), that change arrives through the system listener, and the engine's
+// reaction to it is the reopen at position that moves playback over. Ending
+// the session first would strand the player in Stopped before that reopen can
+// happen, so the liveness watch stays quiet for a default-followed device and
+// lets the default change do the moving. Should no default change follow (the
+// last device in the system went away), the engine's output stall watchdog
+// ends the session. All listener callbacks arrive on CoreAudio's own threads
+// and never touch the render path; every call they make into the engine's
+// event channel runs under the state mutex, so detaching the listener
+// (setEventListener(nullptr)) fences a call in flight, which is what lets the
+// engine destroy this sink safely at shutdown.
+//
+// What alters the samples past the engine (outputAlterations and
+// realizedDepthBits, for the engine's bit-perfect claim). SystemGain is the
+// bound device's own gain stage, on its output scope: the virtual main volume
+// (what the menu bar slider shows, present whenever the device has a volume
+// control) below full, its balance (present only on a device with a volume
+// control per channel) off center, or the mute on. The HAL does not say
+// whether a device applies its volume to the samples or in its analog stage,
+// so any volume below full counts: the claim is conservative on a device that
+// turns its analog output down, and a device with no such control counts
+// nothing. The realized depth is the physical format of the device's first
+// output stream, the one the stereo pair lands on; a device with more output
+// streams is judged by that one. The getters read the HAL live rather than a
+// copy the listeners keep: the engine reads only at its transitions and on a
+// nudge, so a live read is a few property reads off the RT path, while a copy
+// written from a notification thread could keep a format from before a
+// reconfigure's own rate switch with no later nudge to correct it. The
+// alteration watches (the volume, the balance and the mute where the device
+// has them, and the stream's physical format) only nudge. They are installed
+// at the end of open(), after the open's own rate switch, so that switch fires
+// no format nudge and the stream watched is the one the switch left; the
+// engine drops a nudge that races a close.
 //
 // stop() calls AudioOutputUnitStop, which is synchronous: after it returns the
 // HAL IO thread will not invoke the callback again. THAT is the
@@ -205,6 +228,20 @@ struct CoreAudioSinkImpl {
     // The device whose restore failed in the latest close(), so the settle
     // that follows that close does not retry it at once. Engine-thread only.
     std::string   restoreJustFailedUid;
+
+    // ----- output alterations (engine-thread only) -------------------------
+    // The per-open watches on what alters the samples past the engine (file
+    // header), installed at the end of open() and removed at the top of
+    // close(). Their listener proc reads none of this; it only nudges.
+    bool          volumeListener  = false;  // the device's virtual main volume
+    bool          balanceListener = false;  // its virtual main balance
+    bool          muteListener    = false;  // its output mute
+    bool          formatListener  = false;  // its first output stream's format
+    AudioStreamID formatStream    = kAudioObjectUnknown;  // the stream watched
+    // What the getters last reported in this open, so each logs its fact once
+    // per open and again only when the fact it reports changes.
+    std::optional<OutputAlterations> reportedGain;
+    std::optional<std::uint16_t>     reportedDepth;
 
     // ----- sink event machinery ---------------------------------------------
     // stateMtx guards what BOTH the engine thread and CoreAudio's notification
@@ -641,6 +678,155 @@ std::string deviceName(AudioDeviceID dev) {
     return converted ? std::string(buf) : std::string("unknown device");
 }
 
+// The device controls that can alter the samples past the engine, all on the
+// output scope's main element (file header): the virtual main volume, its
+// balance, and the mute. The format watch's address is on the stream object.
+constexpr AudioObjectPropertyAddress kVolumeAddr{
+    kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+    kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
+constexpr AudioObjectPropertyAddress kBalanceAddr{
+    kAudioHardwareServiceDeviceProperty_VirtualMainBalance,
+    kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
+constexpr AudioObjectPropertyAddress kMuteAddr{
+    kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput,
+    kAudioObjectPropertyElementMain};
+constexpr AudioObjectPropertyAddress kPhysicalFormatAddr{
+    kAudioStreamPropertyPhysicalFormat, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyElementMain};
+
+// One fixed-size property, or nullopt when the object lacks it or the read
+// fails: a control the sink cannot read is one it cannot claim.
+template <typename T>
+std::optional<T> readProperty(AudioObjectID obj, const AudioObjectPropertyAddress& addr) {
+    if (!AudioObjectHasProperty(obj, &addr)) {
+        return std::nullopt;
+    }
+    T      value{};
+    UInt32 size = sizeof(value);
+    if (AudioObjectGetPropertyData(obj, &addr, 0, nullptr, &size, &value) != noErr ||
+        size != sizeof(value)) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+// The device's gain controls as the HAL reports them now; each is empty when
+// the device has no such control.
+struct DeviceGain {
+    std::optional<Float32> volume;
+    std::optional<Float32> balance;
+    std::optional<UInt32>  mute;
+};
+
+DeviceGain readDeviceGain(AudioDeviceID dev) {
+    return DeviceGain{.volume  = readProperty<Float32>(dev, kVolumeAddr),
+                      .balance = readProperty<Float32>(dev, kBalanceAddr),
+                      .mute    = readProperty<UInt32>(dev, kMuteAddr)};
+}
+
+// SystemGain while a control the device has moves the samples off unity. The
+// comparisons are exact, so a rounding error can only claim an alteration that
+// is not there, never hide one.
+OutputAlterations gainAlterations(const DeviceGain& gain) {
+    const bool altered = (gain.volume && *gain.volume < 1.0F) ||
+                         (gain.balance && *gain.balance != 0.5F) ||
+                         (gain.mute && *gain.mute != 0);
+    return altered ? toMask(OutputAlteration::SystemGain) : OutputAlterations{0};
+}
+
+// The getter's line for a gain fact: the controls the device has, and whether
+// they alter the samples.
+void logDeviceGain(ILogOutput* out, const DeviceGain& gain, OutputAlterations mask) {
+    const char* verdict = (mask != 0) ? "alters the samples" : "samples untouched";
+    if (!gain.volume && !gain.balance && !gain.mute) {
+        sinkLog(out, "CoreAudioSink: no system volume or mute control: %s", verdict);
+        return;
+    }
+    std::string controls;
+    const auto  add = [&controls](const std::string& part) {
+        if (!controls.empty()) {
+            controls += ", ";
+        }
+        controls += part;
+    };
+    char buf[48];
+    if (gain.volume) {
+        std::snprintf(buf, sizeof(buf), "system volume %.2f",
+                      static_cast<double>(*gain.volume));
+        add(buf);
+    } else {
+        add("no system volume");
+    }
+    if (gain.balance) {
+        std::snprintf(buf, sizeof(buf), "balance %.2f",
+                      static_cast<double>(*gain.balance));
+        add(buf);
+    }
+    if (gain.mute) {
+        add(*gain.mute != 0 ? "muted" : "unmuted");
+    }
+    sinkLog(out, "CoreAudioSink: %s: %s", controls.c_str(), verdict);
+}
+
+// The device's first output stream: the one the stereo pair lands on, and the
+// one the realized depth is read from. kAudioObjectUnknown when the device has
+// none or the read fails.
+AudioStreamID firstOutputStream(AudioDeviceID dev) {
+    AudioObjectPropertyAddress addr{kAudioDevicePropertyStreams,
+                                    kAudioObjectPropertyScopeOutput,
+                                    kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(dev, &addr, 0, nullptr, &size) != noErr ||
+        size < sizeof(AudioStreamID)) {
+        return kAudioObjectUnknown;
+    }
+    std::vector<AudioStreamID> streams(size / sizeof(AudioStreamID));
+    if (AudioObjectGetPropertyData(dev, &addr, 0, nullptr, &size, streams.data()) !=
+            noErr ||
+        size < sizeof(AudioStreamID)) {
+        return kAudioObjectUnknown;
+    }
+    return streams.front();
+}
+
+// The physical format of the device's first output stream, or nullopt when it
+// cannot be read.
+std::optional<AudioStreamBasicDescription> outputPhysicalFormat(AudioDeviceID dev) {
+    const AudioStreamID stream = firstOutputStream(dev);
+    if (stream == kAudioObjectUnknown) {
+        return std::nullopt;
+    }
+    return readProperty<AudioStreamBasicDescription>(stream, kPhysicalFormatAddr);
+}
+
+// The realized depth of a physical format: a float format counts as 32 at any
+// width (IAudioSink's rule), an integer one as its bits per channel, and
+// anything that is not linear PCM as unknown.
+std::uint16_t depthOfPhysicalFormat(const AudioStreamBasicDescription& format) {
+    if (format.mFormatID != kAudioFormatLinearPCM) {
+        return 0;
+    }
+    if ((format.mFormatFlags & kAudioFormatFlagIsFloat) != 0) {
+        return 32;
+    }
+    return static_cast<std::uint16_t>(format.mBitsPerChannel);
+}
+
+// The getter's line for a depth fact.
+void logPhysicalFormat(ILogOutput* out,
+                       const std::optional<AudioStreamBasicDescription>& format) {
+    if (!format) {
+        sinkLog(out, "CoreAudioSink: physical format unreadable (depth unknown)");
+    } else if (format->mFormatID != kAudioFormatLinearPCM) {
+        sinkLog(out, "CoreAudioSink: physical format not linear PCM (depth unknown)");
+    } else {
+        sinkLog(out, "CoreAudioSink: physical format %u-bit %s",
+                static_cast<unsigned>(format->mBitsPerChannel),
+                (format->mFormatFlags & kAudioFormatFlagIsFloat) != 0 ? "float"
+                                                                      : "integer");
+    }
+}
+
 // One-shot rendezvous so we can wait for nominal-rate change notifications.
 struct RateChangeWaiter {
     std::mutex              mtx;
@@ -899,6 +1085,71 @@ OSStatus onDeviceOverloadEvent(AudioObjectID /*objectId*/, UInt32 /*nAddrs*/,
     std::fprintf(stderr,
                  "CoreAudioSink: IO processor overload (device missed a cycle)\n");
     return noErr;
+}
+
+// The alteration watches: the bound device's volume, balance or mute moved,
+// or its output stream's physical format changed. A nudge and nothing else:
+// the engine re-reads the facts on its own thread, where the getters read the
+// HAL live and log what changed, so a slider drag's stream of notifications
+// costs no read and prints nothing here.
+OSStatus onDeviceAlterationEvent(AudioObjectID /*objectId*/, UInt32 /*nAddrs*/,
+                                 const AudioObjectPropertyAddress* /*addrs*/,
+                                 void* clientData) {
+    auto* impl = static_cast<CoreAudioSinkImpl*>(clientData);
+    std::lock_guard<std::mutex> lock(impl->stateMtx);
+    if (impl->events != nullptr) {
+        impl->events->onOutputAlterationsChanged();
+    }
+    return noErr;
+}
+
+// Install the alteration watches on the bound device: each control only when
+// the device has it, and the format watch on the first output stream. Engine
+// thread, at the end of open() (file header for why there). A listener that
+// does not install leaves the sink deaf to that one fact's moves, which the
+// getters still read at every transition; it is logged, never a failed open.
+void installAlterationListeners(CoreAudioSinkImpl& impl, AudioDeviceID dev) {
+    const auto watch = [&impl](AudioObjectID                     obj,
+                               const AudioObjectPropertyAddress& addr,
+                               const char* what, bool& installed) {
+        installed = (AudioObjectAddPropertyListener(obj, &addr, onDeviceAlterationEvent,
+                                                    &impl) == noErr);
+        if (!installed) {
+            sinkLog(impl.logOut, "CoreAudioSink: %s listener not installed", what);
+        }
+    };
+    if (AudioObjectHasProperty(dev, &kVolumeAddr)) {
+        watch(dev, kVolumeAddr, "system volume", impl.volumeListener);
+    }
+    if (AudioObjectHasProperty(dev, &kBalanceAddr)) {
+        watch(dev, kBalanceAddr, "balance", impl.balanceListener);
+    }
+    if (AudioObjectHasProperty(dev, &kMuteAddr)) {
+        watch(dev, kMuteAddr, "mute", impl.muteListener);
+    }
+    const AudioStreamID stream = firstOutputStream(dev);
+    if (stream != kAudioObjectUnknown) {
+        watch(stream, kPhysicalFormatAddr, "physical format", impl.formatListener);
+        impl.formatStream = impl.formatListener ? stream : kAudioObjectUnknown;
+    }
+}
+
+// Remove whatever installAlterationListeners installed. Engine thread, at the
+// top of close().
+void removeAlterationListeners(CoreAudioSinkImpl& impl) {
+    const auto unwatch = [&impl](AudioObjectID                     obj,
+                                 const AudioObjectPropertyAddress& addr,
+                                 bool&                             installed) {
+        if (installed) {
+            AudioObjectRemovePropertyListener(obj, &addr, onDeviceAlterationEvent, &impl);
+            installed = false;
+        }
+    };
+    unwatch(impl.device, kVolumeAddr, impl.volumeListener);
+    unwatch(impl.device, kBalanceAddr, impl.balanceListener);
+    unwatch(impl.device, kMuteAddr, impl.muteListener);
+    unwatch(impl.formatStream, kPhysicalFormatAddr, impl.formatListener);
+    impl.formatStream = kAudioObjectUnknown;
 }
 
 // The session's own debt as the persistence feed carries it: present only
@@ -1381,6 +1632,13 @@ bool CoreAudioSink::open(const AudioFormat& sourceFormat,
             sourceFormat.sampleRate, auhalDeviceRate,
             openBitPerfect ? "bit-perfect" : "resampled by device");
 
+    // 7. The alteration watches, after the rate switch (file header), and a
+    // fresh record of what the getters reported, so the engine's first read
+    // of this open logs the device's facts.
+    installAlterationListeners(*m_impl, dev);
+    m_impl->reportedGain.reset();
+    m_impl->reportedDepth.reset();
+
     m_impl->opened = true;
     publishDebt(m_impl.get());  // the ledger shape this open produced
     return true;
@@ -1542,8 +1800,9 @@ void CoreAudioSink::close() {
     // Stop listening to the device BEFORE the restore below, so the
     // restore's own notification never needs suppressing (and a race between
     // an external change and this close resolves as "closing anyway"). The
-    // liveness and overload listeners go at the same time, so a device dying
-    // during its own close reports nothing.
+    // liveness, overload and alteration listeners go at the same time, so a
+    // device dying during its own close reports nothing.
+    removeAlterationListeners(*m_impl);
     if (m_impl->deviceListener) {
         AudioObjectPropertyAddress rateAddr{
             kAudioDevicePropertyNominalSampleRate,
@@ -1764,6 +2023,40 @@ std::uint32_t CoreAudioSink::measuredDeviceRateHz() const {
         return 0;
     }
     return static_cast<std::uint32_t>(std::round(rate));
+}
+
+// ---------------------------------------------------------------------------
+// What alters the samples past the engine, read live from the bound device
+// (file header). Engine thread, like every reader of these: the engine calls
+// them after each open() and reconfigure() and on each alteration nudge, which
+// is also what makes the log lines safe here, and the reported-fact record
+// they keep is engine-thread state. A closed sink reports nothing.
+OutputAlterations CoreAudioSink::outputAlterations() const {
+    if (!m_impl->opened) {
+        return 0;
+    }
+    const DeviceGain        gain = readDeviceGain(m_impl->device);
+    const OutputAlterations mask = gainAlterations(gain);
+    if (m_impl->reportedGain != mask) {
+        m_impl->reportedGain = mask;
+        logDeviceGain(m_impl->logOut, gain, mask);
+    }
+    return mask;
+}
+
+std::uint16_t CoreAudioSink::realizedDepthBits() const {
+    if (!m_impl->opened) {
+        return 0;
+    }
+    const std::optional<AudioStreamBasicDescription> format =
+        outputPhysicalFormat(m_impl->device);
+    const std::uint16_t depth =
+        format ? depthOfPhysicalFormat(*format) : std::uint16_t{0};
+    if (m_impl->reportedDepth != depth) {
+        m_impl->reportedDepth = depth;
+        logPhysicalFormat(m_impl->logOut, format);
+    }
+    return depth;
 }
 
 }  // namespace rawform::audio

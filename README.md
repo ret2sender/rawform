@@ -150,8 +150,11 @@ otherwise it names what applies ("(Resampled to N Hz)", "(Volume Adjusted
 by PipeWire)" / "(Volume Adjusted by System)", "(N-bit source, M-bit
 output)"). A 32-bit integer source loses its low byte in the float32
 pipeline and is reported as "(32-bit source, 24-bit output)". On macOS the
-rate is measured but the system volume slider and the device's physical
-format are not watched yet. The backends differ in what a rate switch does
+device's volume counts whenever it is below full, its balance is off center,
+or it is muted, even on a device that turns down its analog output instead
+of the samples (CoreAudio does not say which), so the claim is conservative
+there; the device's depth is its physical stream format, set in Audio MIDI
+Setup. The backends differ in what a rate switch does
 to the rest of the system; [`docs/linux-audio.md`](docs/linux-audio.md) and
 [`docs/macos-audio.md`](docs/macos-audio.md) explain each.
 

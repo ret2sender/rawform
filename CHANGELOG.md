@@ -52,6 +52,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 - On Linux, lowering rawform's own volume in the system mixer is reported as
   a volume adjustment instead of bit-perfect.
+- On macOS, the player bar no longer reads "(Bit Perfect)" while the output
+  device's volume is below full, its balance is off center or it is muted,
+  or while the device is set to fewer bits than the track.
 - Ogg FLAC files play through libFLAC, the reference FLAC decoder, including
   in builds without FFmpeg, where they did not play at all.
 - Multichannel files decoded through FFmpeg are declared to the audio system

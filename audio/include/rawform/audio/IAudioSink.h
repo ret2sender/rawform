@@ -356,8 +356,11 @@ public:
 
     /// What the sink knows is altering the samples past the engine, for the
     /// outcome's bit-perfect claim (OutputAlteration in Types.h). The sink
-    /// reports only what it can SEE: a software volume or mute applied by the
-    /// platform (SystemGain). The engine adds Resampled from its own rate
+    /// reports only what it can SEE: a volume or mute the platform applies
+    /// (SystemGain). PipeWire reports its software volumes, which it tells
+    /// apart from a hardware mixer volume; CoreAudio reports the device's
+    /// volume, balance and mute wherever the device applies them, since the
+    /// HAL does not say. The engine adds Resampled from its own rate
     /// comparison and ReducedDepth from realizedDepthBits() against the source
     /// depth, so a sink never composes those. Read by the engine after every
     /// open() and reconfigure() and again on each onOutputAlterationsChanged;
@@ -366,8 +369,9 @@ public:
     [[nodiscard]] virtual OutputAlterations outputAlterations() const { return 0; }
 
     /// The sample depth, in bits, of the format the device is actually being
-    /// fed (the PipeWire target node's realized Format), or 0 when unknown (not
-    /// open, or a sink that does not read the device format; the default). A float
+    /// fed (the PipeWire target node's realized Format, the physical format of
+    /// the CoreAudio device's output stream), or 0 when unknown (not open, or a
+    /// sink that does not read the device format; the default). A float
     /// device format reports 32. Same read discipline as outputAlterations();
     /// engine thread, never the RT path.
     [[nodiscard]] virtual std::uint16_t realizedDepthBits() const { return 0; }

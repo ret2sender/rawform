@@ -73,8 +73,11 @@
 // reopen that makes a change audible. System-wide listeners report
 // default-device and device-list changes; per-open listeners on the bound
 // device report external nominal-rate changes (which forgive the ledger), the
-// device going dead (an output failure the engine ends the session on), and IO
-// processor overloads (a stderr breadcrumb).
+// device going dead (an output failure the engine ends the session on), IO
+// processor overloads (a stderr breadcrumb), and moves of what alters the
+// samples past the engine: the device's volume, balance and mute, and its
+// output stream's physical format, which outputAlterations() and
+// realizedDepthBits() report.
 
 #pragma once
 
@@ -124,15 +127,16 @@ public:
     /// engine drives the audible reopen.
     [[nodiscard]] std::vector<AudioDeviceInfo> enumerateDevices() const override;
     bool                         selectDevice(const std::string& deviceId) override;
-    /// Install the engine's event channel. This sink emits every event but
-    /// onOutputAlterationsChanged (it reports no alterations): default-device
-    /// and device-list changes from system-wide listeners alive
+    /// Install the engine's event channel. This sink emits every event:
+    /// default-device and device-list changes from system-wide listeners alive
     /// for the sink's life, external nominal-rate changes (with ledger
     /// forgiveness) from a per-open listener on the bound device,
-    /// restore-ledger changes for the ledger persistence, and an output
-    /// failure when the bound device reports it is no longer alive (unplugged,
-    /// or gone across a sleep). Every emission runs under the sink's state
-    /// mutex, so detaching the listener fences an in-flight call.
+    /// restore-ledger changes for the ledger persistence, an output failure
+    /// when the bound device reports it is no longer alive (unplugged, or gone
+    /// across a sleep), and an output-alterations nudge when the bound
+    /// device's volume, balance, mute or physical format moves. Every emission
+    /// runs under the sink's state mutex, so detaching the listener fences an
+    /// in-flight call.
     void                         setEventListener(ISinkEventListener* listener) override;
     /// The crash-recovery restore; resolves by UID and repays iff the
     /// device still sits at the borrowed rate. A device that is away, or
@@ -167,8 +171,9 @@ public:
 
     /// The sink-console seams. setLogOutput stores the non-owning line logger;
     /// every diagnostic this sink prints (the decision-execution lines, the
-    /// measured-outcome line, the close-time restore, and the open-path OSStatus
-    /// breadcrumbs) then goes to BOTH stderr (the CLI's output) and the logger.
+    /// measured-outcome line, the close-time restore, the open-path OSStatus
+    /// breadcrumbs, and the volume and physical-format lines below) then goes
+    /// to BOTH stderr (the CLI's output) and the logger.
     /// measuredDeviceRateHz reports the AUHAL output-scope rate measured at the
     /// last successful open or reconfigure (after an external rate change, the
     /// nominal rate the device reports), rounded to the nearest Hz, or 0 while
@@ -177,6 +182,17 @@ public:
     /// whether the policy planned a resample or a forced switch did not take.
     void          setLogOutput(ILogOutput* out) override;
     [[nodiscard]] std::uint32_t measuredDeviceRateHz() const override;
+
+    /// What alters the samples past the engine, read live from the bound
+    /// device at each call. outputAlterations reports SystemGain while the
+    /// device's main volume is below full, its balance is off center, or it is
+    /// muted; realizedDepthBits reports the depth of the physical format of
+    /// the device's first output stream (a float format as 32, an integer one
+    /// as its bits per channel, anything else as 0). Both report 0 while not
+    /// open, and each logs its fact when it differs from the one it last
+    /// reported in this open, so an open logs the device's facts once.
+    [[nodiscard]] OutputAlterations outputAlterations() const override;
+    [[nodiscard]] std::uint16_t     realizedDepthBits() const override;
 
 private:
     std::unique_ptr<CoreAudioSinkImpl> m_impl;
