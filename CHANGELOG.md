@@ -5,6 +5,89 @@ All notable changes to rawform are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Layouts with front-of-center and height speakers are declared with their
+  real positions: 7.1 (wide), 5.1.2, 7.1.4 and the like, from WAV
+  (WAVE_FORMAT_EXTENSIBLE), RF64, CAF, AIFF, FLAC and FFmpeg-decoded files
+  that name their speakers.
+- Files of 9 to 18 channels that name every speaker (a 12-channel 7.1.4 WAV,
+  for example) are declared with their positions instead of as unpositioned
+  channels.
+- On Linux, the `rawform.perf` log category reports each heap trim (after a
+  scan, and after a tool window closes) with the resident set before and
+  after it.
+- `scripts/macos-loopback-layouts.py`: a developer check of the macOS speaker
+  layouts through a virtual 16-channel device (BlackHole 16ch), no speakers
+  needed.
+
+### Changed
+
+- The title bar and About window logos are vector graphics, sharp at any
+  display scale.
+- Moving between two tracks with the same sample rate and channel count but
+  different speaker layouts reopens the output instead of joining the tracks
+  gaplessly.
+- The macOS disk image is built against the official Qt release named in
+  `packaging/QT_VERSION.txt` (6.11.3), the same minor version the Flatpak's
+  KDE runtime carries, instead of whatever Homebrew offered on the day of the
+  build.
+- Local builds prefer an installed `~/Qt` tree of the release's Qt minor
+  version, compare versions numerically (6.11 now ranks above 6.9), and print
+  a note when the Qt they find is a different minor version.
+- An explicit `QT_PREFIX` that holds no Qt now stops the build with an error
+  instead of silently falling back to another Qt.
+- The engine CLI's usage text names `device` as an alias of `rates`, and the
+  `--no-gapless` flag of `play` and `interactive`.
+- `docs/macos-audio.md` describes how multichannel output follows the
+  device's speaker configuration.
+
+### Fixed
+
+- Ogg FLAC files play through libFLAC, the reference FLAC decoder, including
+  in builds without FFmpeg, where they did not play at all.
+- Multichannel files decoded through FFmpeg are declared to the audio system
+  with their real speaker layout. In 4.0, 2.1, quad with side surrounds, and
+  AC3 or DTS 5.1, no channel goes to the wrong speaker any more (the center or
+  the rear center to the rear speakers, the LFE to the center, the side
+  surrounds to the rear).
+- Multichannel WAV (WAVE_FORMAT_EXTENSIBLE and RF64), CAF, AIFF and FLAC
+  files that name a speaker layout other than the default for their channel
+  count are declared with their real layout, so each channel reaches its own
+  speaker (a 4.0 file's center and rear center no longer go to the rear pair).
+- CAF and AIFF files whose channel layout is stored as a channel bitmap or as
+  per-channel descriptions are declared with their real layout.
+- Files whose channels are stored in a non-standard order (CAF and AIFF
+  layouts such as center, left, right, and custom orders read by FFmpeg) are
+  reordered losslessly to standard speaker order.
+- In builds without FFmpeg, multichannel Ogg Vorbis and Opus files play each
+  channel from the right speaker, and Opus files with channel mapping family
+  255 (or an ambisonic family) keep their channels in stream order, as FFmpeg
+  builds play them.
+- A stream decoded by FFmpeg whose speaker layout changes partway through no
+  longer plays the new speakers at the old positions: the same speakers in
+  another order are moved back into place, and frames naming other speakers
+  are skipped and reported as decode damage.
+- macOS: multichannel output follows the device's speaker configuration
+  (Audio MIDI Setup, Configure Speakers), so each channel plays on the output
+  configured for its speaker; a 4.0 track's rear center no longer plays on the
+  LFE output.
+- ReplayGain scans weigh each channel of a multichannel file by its speaker,
+  as BS.1770 does: the LFE no longer counts, and side, height and
+  front-of-center speakers do. Rescanning a multichannel file may change its
+  values, as may rescanning a file whose channels are now reordered; tags
+  already written stay until the file is scanned again.
+- macOS: the window styling stops watching the window and the title-bar
+  double-click preference once the window closes or the application quits,
+  and applies a preference change on the main thread.
+- The README's logging note, the keyboard shortcuts page (the Custom
+  Playlist Columns window, the row drag gestures) and the third-party notices
+  (Qt Network) describe the application as it is.
+
+[Unreleased]: https://github.com/ret2sender/rawform/compare/v1.4.0...HEAD
+
 ## [1.4.0] - 2026-11-17
 
 The audit release: four passes over the 1.3.0 tree (the audio engine, the
