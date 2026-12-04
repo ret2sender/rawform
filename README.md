@@ -244,7 +244,9 @@ brew install pkg-config libsndfile flac mpg123 libebur128 taglib yaml-cpp
 brew install ffmpeg   # optional: enables the long-tail fallback decoder
 ```
 
-TagLib must be 2.x (Homebrew's is).
+TagLib must be 2.x (Homebrew's is). Releases bundle these libraries built
+from pinned sources instead; the macOS part of [Packaging](#packaging) shows
+how to build with them.
 
 ### Linux
 
@@ -407,9 +409,12 @@ ctest --test-dir build/app -L ui
 
 Prebuilt `.dmg` images for Apple Silicon are attached to each
 [GitHub Release](https://github.com/ret2sender/rawform/releases). They
-require macOS 15 (Sequoia) or later: the bundle declares that minimum, and
-the libraries it carries are Homebrew builds from a macOS 15 runner, which
-do not load on anything older. They are ad-hoc signed and not notarized, so
+require macOS 15 (Sequoia) or later: the bundle declares that minimum, the
+libraries it carries are built from source for it, and the release fails if
+any file in the bundle needs a newer macOS. Those libraries are built at the
+versions in `packaging/LIBRARY_VERSIONS.txt`, the same sources the Flatpak
+builds, and FFmpeg among them is built to decode only, without video codec
+libraries or OpenSSL. They are ad-hoc signed and not notarized, so
 Gatekeeper objects on first launch; see
 [Opening an unsigned macOS build](#opening-an-unsigned-macos-build) below
 before writing the app off as broken. What the CoreAudio backend does to
@@ -436,6 +441,21 @@ machine.
 The `.dmg` is named from `ui/VERSION.txt`, e.g.
 `rawform-<version>-macos-arm64.dmg`; non-Release builds get a `-debug` style
 suffix so they cannot masquerade as releases.
+
+Built this way, the image carries Homebrew's libraries, which do not load on
+a macOS older than the one they were built for; the linker warns when that
+is newer than the bundle's minimum. To build the image the way a release does, with the
+pinned libraries (the first command needs the network and builds FFmpeg,
+so it takes a while):
+
+```sh
+scripts/build-macos-deps.sh build/deps-macos
+make DEPS_PREFIX=build/deps-macos BUILD_TYPE=Release RAWFORM_FFMPEG=on dmg
+scripts/check-macos-floor.sh build/app-release/rawform.app
+```
+
+The last command lists every file's minimum macOS and fails if one is above
+the bundle's.
 
 ### Opening an unsigned macOS build
 

@@ -196,12 +196,13 @@ echo
 #
 #   * Contents/Frameworks content is copied by walking the actual Mach-O LOAD
 #     COMMANDS, so that set is by construction exactly what dyld demands at
-#     launch. The video-codec dylibs (x264, x265, SVT-AV1, vpx, dav1d) are
-#     hard dependencies of Homebrew's libavcodec itself, and OpenSSL of
-#     libavformat; delete any of them and the app is killed at startup with
-#     "Library not loaded". Never hand-prune this directory. The right way to
-#     shed the video chain is linking a minimal audio-only FFmpeg build, which
-#     is outside this script's scope, not deleting files here.
+#     launch. With Homebrew's FFmpeg, as a local build links it, the
+#     video-codec dylibs (x264, x265, SVT-AV1, vpx, dav1d) are hard
+#     dependencies of libavcodec itself, and OpenSSL of libavformat; delete
+#     any of them and the app is killed at startup with "Library not loaded".
+#     Never hand-prune this directory. The release sheds that chain at the
+#     source instead: scripts/build-macos-deps.sh builds a decode-only FFmpeg
+#     without external libraries.
 #
 # macdeployqt copies plugins by category, tied to the frameworks in use rather
 # than to what the application actually loads. Every Qt Quick Controls style
@@ -315,8 +316,12 @@ echo
 # ---------------------------------------------------------------------------
 # Verify self-containment
 #
-# Walk every Mach-O file in the bundle and report load commands still
-# resolving to Homebrew or other prefixes outside the bundle.
+# Walk every Mach-O file in the bundle and report every absolute load path
+# outside the system's /usr/lib and /System: anything else (a Homebrew
+# prefix, the prefix scripts/build-macos-deps.sh fills, any other directory)
+# is a library this machine has and another one may not. Load command lines
+# are indented in otool's output; the unindented ones head each
+# architecture of a universal file.
 # ---------------------------------------------------------------------------
 echo "==> Checking for dependencies outside the bundle..."
 
@@ -325,7 +330,8 @@ EXTERNAL="$(
     while IFS= read -r -d '' f; do
         file -b "$f" 2>/dev/null | grep -q 'Mach-O' || continue
         otool -L "$f" 2>/dev/null | tail -n +2 |
-            grep -E '/opt/homebrew|/usr/local/opt|/usr/local/Cellar|/opt/local' |
+            grep -E '^[[:space:]]+/' |
+            grep -Ev '^[[:space:]]+/(usr/lib|System)/' |
             sed "s|^[[:space:]]*|    ${f#"$BUNDLE"/}: |"
     done || true
 )"

@@ -13,6 +13,8 @@
 #   make test SANITIZE=thread   the concurrency soaks under TSan
 #   make bundle             make the .app self-contained (macOS)
 #   make dmg                self-contained .app plus a .dmg (macOS)
+#   make DEPS_PREFIX=build/deps-macos BUILD_TYPE=Release RAWFORM_FFMPEG=on dmg
+#                           the same, linking the release's pinned libraries
 #   make install            copy the bundle to /Applications (macOS)
 #   make clean              remove build artifacts, keep the CMake configuration
 #   make distclean          remove the build directory entirely
@@ -110,6 +112,25 @@ CMAKE_APP_FLAGS += -DCMAKE_PREFIX_PATH=$(QT_PREFIX)
 endif
 
 CMAKE_CORE_FLAGS := $(CMAKE_COMMON) -DRAWFORM_SANITIZE=$(SANITIZE)
+
+# ---------------------------------------------------------------------------
+# Pinned libraries (optional, macOS)
+#
+# DEPS_PREFIX names a prefix built by scripts/build-macos-deps.sh, the
+# release's libraries built from the sources in packaging/LIBRARY_VERSIONS.txt.
+# When set, CMake searches it (after Qt) and pkg-config sees only its .pc
+# files, so the build links those libraries instead of Homebrew's. A relative
+# path is taken from the directory make runs in. Unset, nothing changes.
+# ---------------------------------------------------------------------------
+DEPS_PREFIX ?=
+
+ifneq ($(strip $(DEPS_PREFIX)),)
+DEPS_PREFIX_ABS := $(abspath $(DEPS_PREFIX))
+export PKG_CONFIG_LIBDIR := $(DEPS_PREFIX_ABS)/lib/pkgconfig
+export PKG_CONFIG_PATH :=
+CMAKE_APP_FLAGS := $(CMAKE_COMMON) "-DCMAKE_PREFIX_PATH=$(QT_PREFIX);$(DEPS_PREFIX_ABS)"
+CMAKE_CORE_FLAGS += -DCMAKE_PREFIX_PATH=$(DEPS_PREFIX_ABS)
+endif
 
 .DEFAULT_GOAL := app
 .PHONY: all app core check-qt check-deps configure configure-core run test \
@@ -316,3 +337,4 @@ help:
 	@echo "  CORE_BUILD_DIR=$(CORE_BUILD_DIR)"
 	@echo "  GENERATOR=$(GENERATOR)"
 	@echo "  QT_PREFIX=$(QT_PREFIX)"
+	@echo "  DEPS_PREFIX=$(DEPS_PREFIX)"

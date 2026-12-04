@@ -28,31 +28,36 @@
 #     runtime branch to the minor of the Qt pin in packaging/QT_VERSION.txt,
 #     and the library list in packaging/LIBRARY_VERSIONS.txt to the Flatpak
 #     manifest's module sources.
-#   - The macOS job is the CI macos recipe plus `make BUILD_TYPE=Release
-#     RAWFORM_FFMPEG=on dmg`. This is the one CI exercise of the Makefile
-#     path (CI configures CMake directly). Qt is the official build of
-#     exactly the version in packaging/QT_VERSION.txt, installed by a pinned
-#     aqtinstall rather than Homebrew's qt formula, which floats and has no
-#     versioned Qt 6 formula. The install adds qtimageformats, whose qwebp
-#     plugin decodes WebP cover art. Its prefix goes to make as QT_PREFIX,
-#     and macdeploy.sh finds macdeployqt under the same prefix. A check
-#     after the build fails when the bundled QtCore is not the pinned
-#     version, when anything in the bundle still points into Homebrew's qt,
-#     or when the WebP plugin is missing. FFmpeg is
-#     required rather than probed because the distributed build is
-#     documented as shipping the fallback; a detection miss fails here
-#     instead of producing a native-only image. macdeploy's final
-#     outside-the-bundle report is the pass criterion for the image, not
-#     any exit code; it prints in the build step's log and must be read
-#     there, because a dylib resolving into /opt/homebrew on the runner
-#     would be missing on a user's machine.
-#   - The macOS runner is pinned to a named image, not macos-latest, and
-#     the image's major version equals the CMAKE_OSX_DEPLOYMENT_TARGET in
-#     ui/CMakeLists.txt (15 today): the bundle's non-Qt libraries are Homebrew
-#     bottles, which Homebrew builds against the macOS they were bottled
-#     on, so the dmg cannot run below the runner's macOS whatever the plist
-#     declares. The two numbers move together when the image retires; the
-#     README's macOS section states the resulting minimum.
+#   - The macOS job builds the bundle's non-Qt libraries from the sources
+#     pinned in packaging/LIBRARY_VERSIONS.txt (scripts/build-macos-deps.sh;
+#     the Flatpak's own sources for the libraries both packagings ship), for
+#     the CMAKE_OSX_DEPLOYMENT_TARGET in ui/CMakeLists.txt, then runs `make
+#     BUILD_TYPE=Release RAWFORM_FFMPEG=on DEPS_PREFIX=... dmg`. This is the
+#     one CI exercise of the Makefile path (CI configures CMake directly,
+#     against Homebrew). The built prefix is cached under a key made of the
+#     list and the script, the only inputs that change it. Qt is the
+#     official build of exactly the version in packaging/QT_VERSION.txt,
+#     installed by a pinned aqtinstall rather than Homebrew's qt formula,
+#     which floats and has no versioned Qt 6 formula. The install adds
+#     qtimageformats, whose qwebp plugin decodes WebP cover art. Its prefix
+#     goes to make as QT_PREFIX, and macdeploy.sh finds macdeployqt under
+#     the same prefix. FFmpeg is required rather than probed because the
+#     distributed build is documented as shipping the fallback; a detection
+#     miss fails here instead of producing a native-only image.
+#   - Three checks follow the build. The Qt check fails when the bundled
+#     QtCore is not the pinned version, when anything in the bundle still
+#     points into Homebrew's qt, or when the WebP plugin is missing. The
+#     library check fails when a bundled dylib is not the one the pinned
+#     build produced, or when a load path still leads outside the bundle and
+#     the system, which macdeploy's own report only prints. The floor check
+#     fails when any Mach-O in the bundle needs a newer macOS than the
+#     bundle's LSMinimumSystemVersion.
+#   - The macOS runner is pinned to a named image, not macos-latest. The
+#     pinned libraries are built for the deployment target whatever the
+#     runner's macOS, and the floor check enforces it, so the image does not
+#     set the dmg's floor; the pin is a precaution, kept until a release has
+#     shipped from the pinned libraries. The README's macOS section states
+#     the minimum.
 #   - The Linux job runs plain flatpak-builder on the Ubuntu host rather
 #     than the flatpak-github-actions builder action: fewer third-party
 #     moving parts, and the steps mirror the manifest header's local recipe
@@ -171,24 +176,39 @@ jobs:
   macos-dmg:
     name: macOS dmg (arm64)
     needs: preflight
-    # Pinned image: its macOS major is the dmg's real floor (header note).
+    # Pinned image, a precaution: the pinned libraries set the floor, not
+    # the image (header note).
     runs-on: macos-15
-    timeout-minutes: 60
+    # A cold build of the pinned libraries, FFmpeg above all, comes on top
+    # of the app build.
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v5
         with:
           ref: refs/tags/${{ inputs.tag }}
 
-      # Same dependency set as the CI macos job. FFmpeg is included on
-      # purpose: the distributed build ships the long-tail fallback. Qt is
-      # not a Homebrew package here; the next step installs it.
-      - name: Install dependencies
+      # Build tools only: the libraries the dmg bundles are built from their
+      # pinned sources below, never taken from Homebrew. Qt comes after them.
+      - name: Install build tools
         run: |
           brew update
-          brew install cmake ninja pkg-config \
-            libsndfile flac mpg123 libebur128 taglib yaml-cpp ffmpeg
+          brew install cmake ninja pkg-config
           cmake --version
+
+      # The prefix depends only on the pinned sources and on the script that
+      # builds them, so those two files key it. actions/cache saves only when
+      # the job succeeds, so a prefix from a failed run is never restored.
+      - name: Cache the pinned libraries
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/deps
+          key: macos-deps-${{ hashFiles('packaging/LIBRARY_VERSIONS.txt', 'scripts/build-macos-deps.sh') }}
+
+      - name: Build the pinned libraries
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: scripts/build-macos-deps.sh "$RUNNER_TEMP/deps"
 
       # Exactly the pinned Qt (header note). aqtinstall is pinned too, so a
       # new aqtinstall release cannot change what lands here; a venv keeps
@@ -204,11 +224,12 @@ jobs:
           echo "QT_VERSION=$QT_VERSION" >> "$GITHUB_ENV"
           echo "QT_PREFIX=$RUNNER_TEMP/Qt/$QT_VERSION/macos" >> "$GITHUB_ENV"
 
-      # The Makefile forwards QT_PREFIX to both CMake and macdeploy.sh.
-      # macdeploy's outside-the-bundle report prints at the end of this
-      # step's log; READ IT on the first run.
+      # The Makefile forwards QT_PREFIX to both CMake and macdeploy.sh, and
+      # DEPS_PREFIX to CMake and pkg-config.
       - name: Build release dmg
-        run: make -j"$(sysctl -n hw.ncpu)" BUILD_TYPE=Release RAWFORM_FFMPEG=on QT_PREFIX="$QT_PREFIX" dmg
+        run: >
+          make -j"$(sysctl -n hw.ncpu)" BUILD_TYPE=Release RAWFORM_FFMPEG=on
+          QT_PREFIX="$QT_PREFIX" DEPS_PREFIX="$RUNNER_TEMP/deps" dmg
 
       # What macdeploy's reports cannot say: the bundled QtCore is the
       # pinned version, nothing in the bundle still loads Homebrew's qt, and
@@ -236,6 +257,53 @@ jobs:
           done < <(find "$BUNDLE" -type f -print0)
           if [ ! -f "$BUNDLE/Contents/PlugIns/imageformats/libqwebp.dylib" ]; then
             echo "error: the WebP image plugin is missing from the bundle" >&2
+            status=1
+          fi
+          exit "$status"
+
+      # Every non-Qt dylib in the bundle is the one the pinned build made:
+      # same name and same LC_UUID, which install_name_tool and codesign
+      # leave alone, so none came from the runner's own Homebrew. No load
+      # path may still lead outside the bundle and the system (macdeploy
+      # only prints those). The log records each library's version and
+      # FFmpeg's own version string, checked against the list's tag.
+      - name: Check the bundled libraries
+        run: |
+          BUNDLE=build/app-release/rawform.app
+          DEPS="$RUNNER_TEMP/deps"
+          status=0
+          uuid() { otool -l "$1" | awk '$1 == "uuid" { print $2 }'; }
+          for lib in "$BUNDLE"/Contents/Frameworks/*.dylib; do
+            name="${lib##*/}"
+            echo "$name:$(otool -L "$lib" | sed -n 2p)"
+            if [ ! -f "$DEPS/lib/$name" ]; then
+              echo "error: $name is not a library of the pinned build" >&2
+              status=1
+            elif [ "$(uuid "$lib")" != "$(uuid "$DEPS/lib/$name")" ]; then
+              echo "error: $name is not the pinned build's $name" >&2
+              status=1
+            fi
+          done
+          outside="$(
+            find "$BUNDLE/Contents" -type f -print0 |
+            while IFS= read -r -d '' f; do
+              file -b "$f" | grep -q 'Mach-O' || continue
+              otool -L "$f" | tail -n +2 | grep -E '^[[:space:]]+/' |
+                grep -Ev '^[[:space:]]+/(usr/lib|System)/' |
+                sed "s|^[[:space:]]*|${f#"$BUNDLE"/}: |" || true
+            done
+          )"
+          if [ -n "$outside" ]; then
+            echo "error: load paths outside the bundle and the system:" >&2
+            echo "$outside" >&2
+            status=1
+          fi
+          TAG="$(awk '$1 == "ffmpeg" { print $2 }' packaging/LIBRARY_VERSIONS.txt)"
+          FOUND="$(strings -a "$BUNDLE"/Contents/Frameworks/libavutil.*.dylib |
+            grep -Fx "$TAG" | head -n 1 || true)"
+          echo "FFmpeg version string: ${FOUND:-none}"
+          if [ "$FOUND" != "$TAG" ]; then
+            echo "error: the bundled libavutil is not FFmpeg $TAG" >&2
             status=1
           fi
           exit "$status"

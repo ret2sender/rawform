@@ -28,12 +28,13 @@ cmake_minimum_required(VERSION 3.28...4.2)
 # macOS deployment target
 # ---------------------------------------------------------------------------
 # Read by project(), so it must be set before it; ignored off Darwin. The
-# value is the floor the DISTRIBUTED bundle honors, not Qt's own (13): the
-# dylibs macdeploy copies in are Homebrew bottles, built against the macOS
-# they were bottled on, and the release workflow pins its runner to the same
-# major (release.yml, macos-15). Declaring a lower floor would put a number
-# in LSMinimumSystemVersion that the bundled libraries cannot keep. A cache
-# entry, so a local build may override it on the command line.
+# value is the floor the DISTRIBUTED bundle declares in LSMinimumSystemVersion,
+# not Qt's own (13). The release builds its bundled libraries for this same
+# target (scripts/build-macos-deps.sh reads it from this line), and its
+# floor check fails when any file in the bundle needs a newer macOS. A local
+# build that links Homebrew bottles inherits their floor instead, the macOS
+# they were bottled on, and the linker warns about it. A cache entry, so a
+# local build may override it on the command line.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING
     "Minimum macOS version the bundle declares and the compiler targets")
 

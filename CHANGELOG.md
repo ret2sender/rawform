@@ -34,6 +34,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   `packaging/QT_VERSION.txt` (6.11.3), the same minor version the Flatpak's
   KDE runtime carries, instead of whatever Homebrew offered on the day of the
   build.
+- The macOS disk image's other libraries are built from source for macOS 15,
+  at the versions in `packaging/LIBRARY_VERSIONS.txt` (the sources the
+  Flatpak builds), and a release fails if any file in the image needs a newer
+  macOS. FFmpeg among them decodes only and carries no video codec libraries,
+  LAME or OpenSSL, so the image is about 8 MB smaller (68.6 MB to 60.7 MB).
 - Local builds prefer an installed `~/Qt` tree of the release's Qt minor
   version, compare versions numerically (6.11 now ranks above 6.9), and print
   a note when the Qt they find is a different minor version.

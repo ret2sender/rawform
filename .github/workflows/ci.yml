@@ -44,6 +44,10 @@
 #     job installs full FFmpeg from Homebrew and exercises the fallback
 #     cascade and the conformance suite's FFmpeg cases. Between the two
 #     platforms both build configurations stay green.
+#   - The macOS job links Homebrew's current libraries on purpose, as a
+#     check that the tree builds on what Homebrew ships today. The release
+#     bundles libraries built from the pins in packaging/LIBRARY_VERSIONS.txt
+#     instead (release.yml).
 #   - The qmllint step is non-blocking: it is a log to compare against the
 #     previous run. The tree carries no file-wide lint disables (the C++
 #     services are module singletons the views reach by type name; see the

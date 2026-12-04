@@ -199,43 +199,52 @@ those binaries.
 
 Produced by `scripts/macdeploy.sh`, which copies the Qt frameworks and QML
 modules, the engine's third-party dylibs (libsndfile, libFLAC, libmpg123,
-libebur128, TagLib, yaml-cpp) and, when enabled, the four FFmpeg libraries
-into the bundle.
+libebur128, TagLib, yaml-cpp, and libogg, libvorbis, libvorbisenc and Opus
+as dependencies of libsndfile and libFLAC) and, when enabled, the four
+FFmpeg libraries into the bundle.
 
-The FFmpeg build used is **Homebrew's**, configured with both
-`--enable-gpl` and `--enable-version3` (it includes x264 and x265). The
-corresponding source is available from:
+**Built from pinned sources.** `scripts/build-macos-deps.sh` builds every
+non-Qt library the bundle carries from the sources listed in
+`packaging/LIBRARY_VERSIONS.txt`: each git source is checked out at its tag
+and refused unless it is the pinned commit, and the mpg123 tarball is
+refused unless it matches its sha256. Where the Flatpak builds the same
+library, the script uses the manifest's options. The list and the script
+are the record of what was built and how:
 
-- FFmpeg upstream releases: https://ffmpeg.org/download.html
-- The Homebrew formula that produced the build (configure flags and source
-  URL): https://github.com/Homebrew/homebrew-core/blob/master/Formula/f/ffmpeg.rb
+| Component | Pinned version | License | Source |
+|-----------|----------------|---------|--------|
+| libogg | 1.3.6 | BSD 3-Clause | https://github.com/xiph/ogg |
+| libvorbis / libvorbisenc | 1.3.7 | BSD 3-Clause | https://github.com/xiph/vorbis |
+| Opus | 1.6.1 | BSD 3-Clause | https://github.com/xiph/opus |
+| libFLAC | 1.5.0 | BSD 3-Clause | https://github.com/xiph/flac |
+| libmpg123 | 1.33.6 | LGPL v2.1 | https://downloads.sourceforge.net/mpg123/ |
+| libsndfile | 1.2.2 | LGPL v2.1 or later | https://github.com/libsndfile/libsndfile |
+| libebur128 | 1.2.6 | MIT | https://github.com/jiixyj/libebur128 |
+| TagLib | 2.1 (with its utfcpp submodule, BSL-1.0) | LGPL v2.1 / MPL 1.1 (dual) | https://github.com/taglib/taglib |
+| yaml-cpp | 0.8.0 (modified, see below) | MIT | https://github.com/jbeder/yaml-cpp |
+| FFmpeg | n8.0 | GPL v3 (as configured) | https://github.com/FFmpeg/FFmpeg |
 
-The exact FFmpeg version bundled in a given release is printed by
-`otool -L rawform.app/Contents/MacOS/rawform | grep libav`, and the formula
-builds the unmodified upstream release tarball of that version.
+Notes:
 
-**Transitively bundled codec libraries.** The Homebrew FFmpeg build depends
-on further codec libraries, and deploying the app copies them into the
-bundle alongside the libav* dylibs. Rawform does not link any of these
-directly; they ship only as dependencies of FFmpeg itself (verified from the
-deployed bundle's `Contents/Frameworks`):
-
-| Component | License | Project |
-|-----------|---------|---------|
-| x264 | GPL v2 or later | https://www.videolan.org/developers/x264.html |
-| x265 | GPL v2 or later | https://www.videolan.org/developers/x265.html |
-| SVT-AV1 | BSD 3-Clause Clear | https://gitlab.com/AOMediaCodec/SVT-AV1 |
-| libvpx | BSD 3-Clause | https://www.webmproject.org |
-| dav1d | BSD 2-Clause | https://code.videolan.org/videolan/dav1d |
-| Opus | BSD 3-Clause | https://opus-codec.org |
-| libvorbis / libvorbisenc | BSD 3-Clause | https://xiph.org/vorbis/ |
-| libogg | BSD 3-Clause | https://xiph.org/ogg/ |
-| LAME (libmp3lame) | LGPL v2 or later | https://lame.sourceforge.io |
-| OpenSSL 3 | Apache License 2.0 | https://www.openssl.org |
-
-OpenSSL also serves as the backend of Qt's TLS plugin. The corresponding
-source for all of the above is available through the same Homebrew formula
-chain referenced above; each is built from its unmodified upstream release.
+- **FFmpeg is built decode-only, with its internal codecs only.** The script
+  configures it with `--enable-gpl --enable-version3 --enable-shared
+  --disable-static --disable-programs --disable-doc --disable-autodetect
+  --enable-pthreads --enable-zlib --disable-network --disable-avdevice
+  --disable-avfilter --disable-swscale --disable-encoders --disable-muxers`.
+  It links no external codec library, so the bundle carries no x264, x265,
+  SVT-AV1, libvpx, dav1d, LAME or OpenSSL. Outside the bundle it links only
+  the system zlib and the CoreFoundation, CoreVideo and CoreMedia system
+  frameworks.
+- **yaml-cpp is modified** the same way as in the Flatpak: the script
+  inserts `#include <cstdint>` at the top of every `src/*.cpp` before
+  building.
+- **libsndfile** is built with `ENABLE_MPEG=OFF`, as in the Flatpak, and
+  links the bundled libFLAC, libogg, libvorbis, libvorbisenc and Opus.
+- Only the libraries are copied into the bundle; none of these projects'
+  command-line tools ships in it.
+- The release workflow prints each bundled library's install name and
+  version and FFmpeg's version tag, and fails when a bundled library is not
+  the one the script built.
 
 ### Linux Flatpak (`com.rawform.app`)
 
@@ -272,10 +281,9 @@ Notes:
 - **FFmpeg is built only with its internal codecs.** The Flatpak configures
   FFmpeg with `--enable-gpl --enable-version3 --enable-shared
   --disable-programs --disable-doc --disable-ffnvcodec` and no external
-  codec libraries, so
-  unlike the macOS bundle it carries no x264, x265, SVT-AV1, libvpx, dav1d,
-  Opus or LAME. The GPL flags are kept for parity with the macOS posture and
-  the project's outbound license.
+  codec libraries, so it carries no x264, x265, SVT-AV1, libvpx, dav1d,
+  Opus or LAME. The GPL flags match the macOS bundle and the project's
+  outbound license.
 - **libmpg123 ships without its command-line tools.** The `mpg123`,
   `mpg123-id3dump`, `mpg123-strip` and `out123` binaries are removed at
   cleanup; only the library is redistributed.
@@ -290,10 +298,7 @@ Notes:
 
 ## License texts
 
-- Apache-2.0 - https://www.apache.org/licenses/LICENSE-2.0
-- BSD 2-Clause - https://opensource.org/license/bsd-2-clause
 - BSD 3-Clause - https://opensource.org/license/bsd-3-clause
-- BSD 3-Clause Clear - https://spdx.org/licenses/BSD-3-Clause-Clear.html
 - BSL-1.0 - https://www.boost.org/LICENSE_1_0.txt
 - LGPL-2.1 - https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
 - LGPL-3.0 - https://www.gnu.org/licenses/lgpl-3.0.html

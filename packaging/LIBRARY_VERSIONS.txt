@@ -13,6 +13,9 @@
 # and pin is its sha256. Fields are separated by spaces; a line starting
 # with # is a comment.
 #
+# scripts/build-macos-deps.sh builds the macOS bundle's libraries from this
+# list, in this order.
+#
 # The Flatpak manifest (packaging/flatpak/com.rawform.app.yml) builds the
 # same sources as modules under the same names, and
 # scripts/check-library-pins.sh fails when the two disagree, so a version
