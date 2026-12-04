@@ -25,7 +25,9 @@
 #     pre-release suffix on the tag (v1.4.0-rc1) is allowed, for the dry
 #     runs described below; anything else that differs fails in seconds
 #     rather than after the FFmpeg build. The same job holds the Flatpak
-#     runtime branch to the minor of the Qt pin in packaging/QT_VERSION.txt.
+#     runtime branch to the minor of the Qt pin in packaging/QT_VERSION.txt,
+#     and the library list in packaging/LIBRARY_VERSIONS.txt to the Flatpak
+#     manifest's module sources.
 #   - The macOS job is the CI macos recipe plus `make BUILD_TYPE=Release
 #     RAWFORM_FFMPEG=on dmg`. This is the one CI exercise of the Makefile
 #     path (CI configures CMake directly). Qt is the official build of
@@ -160,6 +162,11 @@ jobs:
       # the minor of the Qt the dmg bundles (packaging/QT_VERSION.txt).
       - name: Check the Qt pin
         run: scripts/check-qt-pin.sh
+
+      # The library list (packaging/LIBRARY_VERSIONS.txt) and the Flatpak's
+      # modules must pin the same sources.
+      - name: Check the library pins
+        run: scripts/check-library-pins.sh
 
   macos-dmg:
     name: macOS dmg (arm64)

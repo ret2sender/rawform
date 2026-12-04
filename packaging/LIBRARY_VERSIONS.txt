@@ -1,0 +1,32 @@
+# This file is part of rawform.
+# Copyright (C) 2026 Etienne Fleurant
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The source of every non-Qt library a release bundles, one per line, in
+# build order:
+#
+#   name  version  url  pin
+#
+# A url ending in .git is a git source: version is its tag, and pin is the
+# commit that tag must point at (the tag's target commit, not the tag object
+# of an annotated tag). Any other url is a tarball: version is its release,
+# and pin is its sha256. Fields are separated by spaces; a line starting
+# with # is a comment.
+#
+# The Flatpak manifest (packaging/flatpak/com.rawform.app.yml) builds the
+# same sources as modules under the same names, and
+# scripts/check-library-pins.sh fails when the two disagree, so a version
+# bump edits both files. libogg, libvorbis and opus have no module there:
+# the Flatpak takes them from its runtime, and they appear only here, for
+# the macOS bundle.
+
+libogg      v1.3.6  https://github.com/xiph/ogg.git                                    be05b13e98b048f0b5a0f5fa8ce514d56db5f822
+libvorbis   v1.3.7  https://github.com/xiph/vorbis.git                                 0657aee69dec8508a0011f47f3b69d7538e9d262
+opus        v1.6.1  https://github.com/xiph/opus.git                                   22244de5a79bd1d6d623c32e72bf1954b56235be
+flac        1.5.0   https://github.com/xiph/flac.git                                   1507800de4b70e21be71f38caa0d9079d0bc6e45
+mpg123      1.33.6  https://downloads.sourceforge.net/mpg123/mpg123-1.33.6.tar.bz2     929a7c18ba662b8927aed4de229ad9ae8ab2b4806dd0f30b90113eb1b4e2195a
+libsndfile  1.2.2   https://github.com/libsndfile/libsndfile.git                       72f6af15e8f85157bd622ed45b979025828b7001
+libebur128  v1.2.6  https://github.com/jiixyj/libebur128.git                           67b33abe1558160ed76ada1322329b0e9e058b02
+taglib      v2.1    https://github.com/taglib/taglib.git                               d48f02030d0d8eb94003da7213ea38e7aae6b422
+yaml-cpp    0.8.0   https://github.com/jbeder/yaml-cpp.git                             f7320141120f720aecc4c32be25586e7da9eb978
+ffmpeg      n8.0    https://github.com/FFmpeg/FFmpeg.git                               140fd653aed8cad774f991ba083e2d01e86420c7

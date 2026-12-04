@@ -4,7 +4,8 @@
 #
 # ---------------------------------------------------------------------------
 # CI: build both platforms and run the full test set, plus one engine-only
-# TSan job, one sink-less engine CLI build and the Qt pin check.
+# TSan job, one sink-less engine CLI build, the Qt pin check and the library
+# pin check.
 #
 # Job design notes:
 #   - The Linux jobs run in a Fedora container, not on the Ubuntu host:
@@ -278,3 +279,17 @@ jobs:
 
       - name: Check the Qt pin
         run: scripts/check-qt-pin.sh
+
+  # The library list against the Flatpak manifest's module sources, so both
+  # packagings build the same pinned sources. Offline and seconds long, like
+  # the Qt pin check.
+  library-pins:
+    name: Library pins match the Flatpak manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Check the library pins
+        run: scripts/check-library-pins.sh
