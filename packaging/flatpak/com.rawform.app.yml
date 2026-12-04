@@ -41,14 +41,14 @@
 # posture that forces the project's GPLv3 outbound license. Audio-only
 # codec trimming is outside this manifest's scope: it is its own change.
 #
-# Source pinning: git tags for everything with a canonical git host (this
-# also fetches TagLib's utfcpp submodule, which its GitHub tarballs omit);
-# mpg123 has no canonical git, so it is the one tarball, pinned by the
-# checksum BLFS publishes.
+# Source pinning: a git tag and its commit for everything with a canonical
+# git host (git also fetches TagLib's utfcpp submodule, which its GitHub
+# tarballs omit); flatpak-builder refuses a tag that no longer points at its
+# commit. mpg123 has no canonical git, so it is the one tarball, pinned by
+# the checksum BLFS publishes.
 #
 # Flathub readiness, out of this manifest's scope and listed here so the
 # submission starts from one place:
-#   - pin each git source to a commit hash;
 #   - a real install(TARGETS) rule in ui/CMakeLists.txt in place of the
 #     hand-placed artifacts in the rawform module below;
 #   - the app id: com.rawform.app needs control of rawform.com under
@@ -154,6 +154,7 @@ modules:
       - type: git
         url: https://github.com/xiph/flac.git
         tag: '1.5.0'
+        commit: 1507800de4b70e21be71f38caa0d9079d0bc6e45
 
   - name: mpg123
     buildsystem: autotools
@@ -184,6 +185,7 @@ modules:
       - type: git
         url: https://github.com/libsndfile/libsndfile.git
         tag: '1.2.2'
+        commit: 72f6af15e8f85157bd622ed45b979025828b7001
 
   - name: libebur128
     buildsystem: cmake-ninja
@@ -196,6 +198,7 @@ modules:
       - type: git
         url: https://github.com/jiixyj/libebur128.git
         tag: v1.2.6
+        commit: 67b33abe1558160ed76ada1322329b0e9e058b02
 
   - name: taglib
     buildsystem: cmake-ninja
@@ -211,6 +214,7 @@ modules:
       - type: git
         url: https://github.com/taglib/taglib.git
         tag: v2.1
+        commit: d48f02030d0d8eb94003da7213ea38e7aae6b422
 
   - name: yaml-cpp
     buildsystem: cmake-ninja
@@ -226,6 +230,7 @@ modules:
       - type: git
         url: https://github.com/jbeder/yaml-cpp.git
         tag: '0.8.0'
+        commit: f7320141120f720aecc4c32be25586e7da9eb978
       # The SDK's GCC 15 no longer includes <cstdint> transitively through
       # the standard headers, and 0.8.0 predates that (uint16_t in
       # emitterutils.cpp with no explicit include; upstream fixed it after
@@ -265,6 +270,7 @@ modules:
       - type: git
         url: https://github.com/FFmpeg/FFmpeg.git
         tag: n8.0
+        commit: 140fd653aed8cad774f991ba083e2d01e86420c7
 
   - name: rawform
     buildsystem: cmake-ninja

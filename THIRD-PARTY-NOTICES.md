@@ -241,9 +241,9 @@ chain referenced above; each is built from its unmodified upstream release.
 
 Produced from `packaging/flatpak/com.rawform.app.yml` on the
 `org.kde.Platform` runtime. That manifest is the authoritative record of
-what the Flatpak bundles, with every source pinned to a release tag or a
-checksummed tarball; the summary here reflects the manifest at the time of
-writing.
+what the Flatpak bundles, with every source pinned to a release tag and its
+commit, or to a checksummed tarball; the summary here reflects the manifest
+at the time of writing.
 
 **Supplied by the runtime, not bundled.** Qt 6, the PipeWire client
 libraries, ALSA, libogg and libvorbis, and the graphics stack come from the
