@@ -26,7 +26,7 @@
 // MP3, and no audio hardware. libebur128 still runs (inside the library), so this
 // is a real measurement, but the inputs are exact and reproducible.
 //
-// Loudness is a DSP result, so the assertions are STRUCTURAL (bounded deltas), not
+// Loudness is a DSP result, so most assertions are STRUCTURAL (bounded deltas), not
 // STRICT equality, deliberately. The strongest
 // checks are level-relative and therefore independent of the K-weighting curve and
 // the reference calibration: halving a track's amplitude must raise its gain by
@@ -37,21 +37,41 @@
 // of a known sine, silence is unmeasurable and excluded from the album combine, a
 // failed open is reported, a cancel discards the in-flight track, and a reset
 // starts a fresh album.
+//
+// Speaker weighting. A stream that names its speakers carries a tone in one
+// channel, every other channel silent, so the result shows that speaker's BS.1770
+// weight alone, against the same tone in mono: a weight of 1.0 adds nothing, the
+// surround weight of 1.41 adds 1.49 dB, and a speaker left out (the LFE) leaves
+// nothing to measure. The STRICT checks are for the layouts libebur128's default
+// channel map already weighs right (mono to 5.1 in default order, and a stream
+// with no positions): measured here through libebur128 itself on that map, their
+// results must equal the scanner's exactly.
+
+#include "ChannelPositions.h"
 
 #include "rawform/audio/IDecoder.h"
 #include "rawform/audio/IDecoderFactory.h"
 #include "rawform/audio/ReplayGainScanner.h"
 #include "rawform/audio/Types.h"
 
+#include <ebur128.h>
+
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 using rawform::audio::AudioFormat;
+using rawform::audio::ChannelPosition;
+using rawform::audio::channelBit;
+using rawform::audio::channelPositionsFor;
 using rawform::audio::IDecoder;
 using rawform::audio::IDecoderFactory;
 using rawform::audio::ReplayGainScanner;
@@ -78,12 +98,22 @@ constexpr double kPi = 3.14159265358979323846;
 // 0 yields digital silence, which is how the "silence" spec is built. The sine is
 // identical across channels, so a stereo source is two correlated channels (the
 // realistic music-ish case for a loudness measurement, and the case for which the
-// L and R channel weights of 1.0 sum cleanly).
+// L and R channel weights of 1.0 sum cleanly). The second constructor takes a
+// whole format, speaker mask included, and one level per channel instead: a level
+// of 0 leaves that channel silent.
 class SineDecoder final : public IDecoder {
 public:
     SineDecoder(std::uint32_t rate, std::uint16_t channels, double freqHz,
                 double amplitude, std::uint64_t totalFrames)
-        : m_fmt{rate, channels}, m_freq(freqHz), m_amp(amplitude),
+        : SineDecoder(AudioFormat{.sampleRate  = rate,
+                                  .channels    = channels,
+                                  .channelMask = 0},
+                      freqHz, std::vector<double>(channels, amplitude),
+                      totalFrames) {}
+
+    SineDecoder(AudioFormat fmt, double freqHz, std::vector<double> levels,
+                std::uint64_t totalFrames)
+        : m_fmt(fmt), m_freq(freqHz), m_levels(std::move(levels)),
           m_total(totalFrames) {}
 
     [[nodiscard]] AudioFormat   format() const override { return m_fmt; }
@@ -102,9 +132,9 @@ public:
                          static_cast<double>(m_fmt.sampleRate);
         std::size_t produced = 0;
         while (produced < frames && m_pos < m_total) {
-            const double s = m_amp * std::sin(w * static_cast<double>(m_pos));
+            const double phase = std::sin(w * static_cast<double>(m_pos));
             for (std::size_t c = 0; c < ch; ++c) {
-                dst[produced * ch + c] = static_cast<float>(s);
+                dst[produced * ch + c] = static_cast<float>(m_levels[c] * phase);
             }
             ++m_pos;
             ++produced;
@@ -113,11 +143,11 @@ public:
     }
 
 private:
-    AudioFormat   m_fmt;
-    double        m_freq;
-    double        m_amp;
-    std::uint64_t m_total;
-    std::uint64_t m_pos = 0;
+    AudioFormat         m_fmt;
+    double              m_freq;
+    std::vector<double> m_levels;
+    std::uint64_t       m_total;
+    std::uint64_t       m_pos = 0;
 };
 
 // Split a colon-delimited spec, the same readable path-spec style EngineTest uses
@@ -179,6 +209,178 @@ std::string sineSpec(double amplitude) {
 
 // The progress callback that never cancels.
 bool noCancel(double) { return true; }
+
+// ---------------------------------------------------------------------------
+// Speaker weighting helpers.
+
+// The speaker cases' tone: the same 1 kHz sine at 44.1 kHz, three seconds long,
+// as sineSpec.
+constexpr std::uint32_t kToneRate   = 44100;
+constexpr double        kToneHz     = 1000.0;
+constexpr std::uint64_t kToneFrames = 132300;
+constexpr double        kToneLevel  = 0.5;
+
+// The scanner's chunk size, so the reference measurement makes the same
+// libebur128 calls the scanner makes.
+constexpr std::size_t kScannerChunkFrames = 8192;
+
+// Opens every path as the same stream: a format, speaker mask included, and a
+// level per channel.
+class ToneFactory final : public IDecoderFactory {
+public:
+    ToneFactory(AudioFormat fmt, std::vector<double> levels)
+        : m_fmt(fmt), m_levels(std::move(levels)) {}
+
+    std::unique_ptr<IDecoder> open(const std::string& /*path*/,
+                                   std::string* /*error*/) override {
+        return std::make_unique<SineDecoder>(m_fmt, kToneHz, m_levels, kToneFrames);
+    }
+
+private:
+    AudioFormat         m_fmt;
+    std::vector<double> m_levels;
+};
+
+// The format of a stream whose source names these speakers: one channel each,
+// interleaved in ascending bit order, as a decoder delivers them.
+AudioFormat layoutOf(std::initializer_list<ChannelPosition> speakers) {
+    std::uint32_t mask = 0;
+    for (const ChannelPosition p : speakers) {
+        mask |= channelBit(p);
+    }
+    return AudioFormat{.sampleRate  = kToneRate,
+                       .channels    = static_cast<std::uint16_t>(speakers.size()),
+                       .channelMask = mask};
+}
+
+// The format of a stream with no mask: the count's default order, or no
+// positions beyond 8 channels.
+AudioFormat unmasked(std::uint16_t channels) {
+    return AudioFormat{
+        .sampleRate = kToneRate, .channels = channels, .channelMask = 0};
+}
+
+// The levels for a tone in the channel that carries speaker p, every other
+// channel silent.
+std::vector<double> toneAt(const AudioFormat& fmt, ChannelPosition p) {
+    std::vector<double> levels(fmt.channels, 0.0);
+    const auto          positions = channelPositionsFor(fmt);
+    const auto          it        = std::ranges::find(positions, p);
+    CHECK(it != positions.end());
+    if (it != positions.end()) {
+        levels[static_cast<std::size_t>(it - positions.begin())] = kToneLevel;
+    }
+    return levels;
+}
+
+// The scanner's result for one stream.
+ReplayGainScanner::TrackResult scanTone(const AudioFormat&         fmt,
+                                        const std::vector<double>& levels) {
+    ToneFactory                    factory(fmt, levels);
+    ReplayGainScanner              scanner(factory);
+    ReplayGainScanner::TrackResult r;
+    std::string                    err;
+    CHECK(scanner.addTrack("tone", noCancel, &r, &err) ==
+          ReplayGainScanner::Status::Ok);
+    return r;
+}
+
+// A tone in one speaker's channel, every other channel silent, reads the mono
+// tone's loudness plus 10*log10 of that speaker's weight: wantDb, or nothing
+// measurable when wantDb is empty. The scanner's histogram mode reports loudness
+// as 0.1 LU bin centers, so the 1.41 weight reads +1.50 dB rather than +1.49:
+// inside the tolerance, because this tone's mono loudness sits 0.08 LU into its
+// bin, well clear of the 0.008 or less that would make it read +1.40.
+void expectWeight(const char* layout, const AudioFormat& fmt, ChannelPosition p,
+                  std::optional<double> wantDb, double monoLufs) {
+    const ReplayGainScanner::TrackResult r  = scanTone(fmt, toneAt(fmt, p));
+    const bool                           ok = wantDb
+        ? r.measurable && std::fabs(r.integratedLufs - monoLufs - *wantDb) < 0.01
+        : !r.measurable;
+    if (ok) {
+        return;
+    }
+    ++g_failures;
+    std::fprintf(stderr, "CHECK failed: %s, speaker bit 0x%X: ", layout,
+                 static_cast<unsigned int>(channelBit(p)));
+    if (r.measurable) {
+        std::fprintf(stderr, "measured %+.4f dB", r.integratedLufs - monoLufs);
+    } else {
+        std::fprintf(stderr, "not measurable");
+    }
+    if (wantDb) {
+        std::fprintf(stderr, ", expected %+.4f dB\n", *wantDb);
+    } else {
+        std::fprintf(stderr, ", expected not measurable\n");
+    }
+}
+
+// libebur128's own measurement of a stream on its default channel map, which
+// weighs channels by index: the scanner's modes, chunk size and reading of the
+// result, without the scanner.
+struct ByIndex {
+    bool   measurable = false;
+    double lufs       = 0.0;
+    double peak       = 0.0;
+};
+
+ByIndex measureByIndex(const AudioFormat& fmt, const std::vector<double>& levels) {
+    ByIndex        out;
+    SineDecoder    dec(fmt, kToneHz, levels, kToneFrames);
+    ebur128_state* st = ebur128_init(
+        fmt.channels, fmt.sampleRate,
+        EBUR128_MODE_I | EBUR128_MODE_HISTOGRAM | EBUR128_MODE_SAMPLE_PEAK);
+    CHECK(st != nullptr);
+    if (!st) {
+        return out;
+    }
+    std::vector<float> buf(kScannerChunkFrames * fmt.channels);
+    for (;;) {
+        const std::size_t got = dec.read(buf.data(), kScannerChunkFrames);
+        if (got > 0) {
+            CHECK(ebur128_add_frames_float(st, buf.data(), got) == EBUR128_SUCCESS);
+        }
+        if (got < kScannerChunkFrames) {
+            break;
+        }
+    }
+    double    lufs = 0.0;
+    const int rc   = ebur128_loudness_global(st, &lufs);
+    out.measurable = rc == EBUR128_SUCCESS && std::isfinite(lufs) &&
+                     lufs > ReplayGainScanner::kLoudnessFloorLufs;
+    out.lufs       = out.measurable ? lufs : 0.0;
+    for (unsigned int c = 0; c < fmt.channels; ++c) {
+        double chPeak = 0.0;
+        if (ebur128_sample_peak(st, c, &chPeak) == EBUR128_SUCCESS &&
+            chPeak > out.peak) {
+            out.peak = chPeak;
+        }
+    }
+    ebur128_destroy(&st);
+    return out;
+}
+
+// The scanner's result equals libebur128's default-map measurement bit for bit,
+// with a different level in every channel so every channel's weight counts.
+void expectSameAsByIndex(const AudioFormat& fmt) {
+    std::vector<double> levels(fmt.channels);
+    for (std::size_t c = 0; c < levels.size(); ++c) {
+        levels[c] = 0.5 - 0.04 * static_cast<double>(c);
+    }
+    const ReplayGainScanner::TrackResult r   = scanTone(fmt, levels);
+    const ByIndex                        ref = measureByIndex(fmt, levels);
+    if (r.measurable == ref.measurable && r.integratedLufs == ref.lufs &&
+        r.peak == ref.peak) {
+        return;
+    }
+    ++g_failures;
+    std::fprintf(stderr,
+                 "CHECK failed: %u channels, mask 0x%X: scanner %.17g LUFS peak "
+                 "%.17g, default map %.17g LUFS peak %.17g\n",
+                 static_cast<unsigned int>(fmt.channels),
+                 static_cast<unsigned int>(fmt.channelMask), r.integratedLufs,
+                 r.peak, ref.lufs, ref.peak);
+}
 
 // ---------------------------------------------------------------------------
 
@@ -370,6 +572,76 @@ void testResetClearsBatch() {
     CHECK(scanner.albumResult(&album) == false);  // empty again
 }
 
+// The weight of 1.41, in dB, that BS.1770 gives the surround speakers.
+double surroundDb() { return 10.0 * std::log10(1.41); }
+
+// The mono tone every weight is read against: one channel, counted once.
+double monoToneLufs() {
+    const ReplayGainScanner::TrackResult r = scanTone(unmasked(1), {kToneLevel});
+    CHECK(r.measurable);
+    return r.integratedLufs;
+}
+
+// Each layout's speakers carry their own BS.1770 weights, whatever their index.
+void testSpeakerWeights() {
+    using P           = ChannelPosition;
+    const double mono = monoToneLufs();
+    const auto   none = std::nullopt;
+
+    // The LFE is left out, with or without a center channel before it.
+    expectWeight("2.1", layoutOf({P::FrontLeft, P::FrontRight, P::Lfe}), P::Lfe,
+                 none, mono);
+    expectWeight("3.1",
+                 layoutOf({P::FrontLeft, P::FrontRight, P::FrontCenter, P::Lfe}),
+                 P::Lfe, none, mono);
+
+    // A back center weighs 1.0, as the front does.
+    expectWeight(
+        "4.0",
+        layoutOf({P::FrontLeft, P::FrontRight, P::FrontCenter, P::BackCenter}),
+        P::BackCenter, 0.0, mono);
+
+    // In 7.1 the side pair carries the surround weight, and the back pair behind
+    // it weighs 1.0.
+    expectWeight("7.1", unmasked(8), P::SideLeft, surroundDb(), mono);
+    expectWeight("7.1", unmasked(8), P::BackLeft, 0.0, mono);
+
+    // With no back pair, the side pair is the surround pair.
+    expectWeight("5.1(side)",
+                 layoutOf({P::FrontLeft, P::FrontRight, P::FrontCenter, P::Lfe,
+                           P::SideLeft, P::SideRight}),
+                 P::SideLeft, surroundDb(), mono);
+}
+
+// Every speaker a mask can name, in one stream: the LFE is left out, the side
+// pair carries the surround weight, and every other speaker weighs 1.0, the back
+// pair included since a side pair is present.
+void testEverySpeakerWeight() {
+    using P                 = ChannelPosition;
+    const double      mono  = monoToneLufs();
+    const AudioFormat every{.sampleRate  = kToneRate,
+                            .channels    = rawform::audio::kMaxPositionedChannels,
+                            .channelMask = rawform::audio::kNamedChannelMask};
+    for (const ChannelPosition p : channelPositionsFor(every)) {
+        std::optional<double> want = 0.0;
+        if (p == P::Lfe) {
+            want = std::nullopt;
+        } else if (p == P::SideLeft || p == P::SideRight) {
+            want = surroundDb();
+        }
+        expectWeight("18 speakers", every, p, want, mono);
+    }
+}
+
+// The layouts libebur128's default map already weighs right measure exactly as
+// on that map: mono to 5.1 in default order, and 10 channels with no positions.
+void testDefaultMapLayoutsExact() {
+    for (std::uint16_t channels = 1; channels <= 6; ++channels) {
+        expectSameAsByIndex(unmasked(channels));
+    }
+    expectSameAsByIndex(unmasked(10));
+}
+
 }  // namespace
 
 int main() {
@@ -382,6 +654,9 @@ int main() {
     testSilenceExcludedFromAlbum();
     testCancelDiscardsTrack();
     testResetClearsBatch();
+    testSpeakerWeights();
+    testEverySpeakerWeight();
+    testDefaultMapLayoutsExact();
 
     if (g_failures == 0) {
         std::puts("ReplayGainScannerTest: all checks passed");

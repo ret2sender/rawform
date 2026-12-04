@@ -20,7 +20,7 @@
 
 // ReplayGainScanner.cpp
 //
-// The implementation, and the only translation unit that sees <ebur128.h>. The
+// The implementation, and the only library translation unit that sees <ebur128.h>. The
 // shape is: open through the injected factory, init one libebur128 state from the
 // decoder's native rate and channel count, pull the whole stream in chunks while
 // feeding ebur128_add_frames_float, then read back the integrated loudness and the
@@ -33,20 +33,26 @@
 // input libebur128 expects, so there is no normalization or resampling stage here:
 // the state's rate and channel count come straight from decoder->format().
 //
-// Channel weighting. ebur128_init installs the standard default channel map
-// (channel 0 LEFT, 1 RIGHT, 2 CENTER, 4 LEFT_SURROUND, 5 RIGHT_SURROUND), which
-// is correct for the overwhelmingly common mono and stereo cases and for
-// canonical 5.1 ordering. The engine surfaces no per-channel speaker map, so
-// exotic layouts ride the default; refining that would need channel-position
-// metadata from the decoder, which is outside this class's contract.
+// Channel weighting. BS.1770 weighs each channel by where its speaker sits, so
+// every channel gets the libebur128 channel type of the speaker the decoder's
+// format names for it (channelPositionsFor). The LFE is left out. The surround
+// pair at the listener's sides weighs 1.41: the side pair, or the back pair of a
+// layout that has none. Every other speaker weighs 1.0, front, center and height
+// alike, and so does a back pair behind a side pair, as in 7.1, where it sits at
+// +-135 degrees. A stream with no positions (beyond 8 channels, without a mask
+// naming every speaker) keeps libebur128's default map, which weighs channels by
+// index.
 
 #include "rawform/audio/ReplayGainScanner.h"
+
+#include "ChannelPositions.h"
 
 #include "rawform/audio/IDecoder.h"
 #include "rawform/audio/Types.h"
 
 #include <ebur128.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -61,6 +67,39 @@ namespace {
 // the DSP, small enough that cancel latency stays well under a frame of UI time:
 // 8192 frames is under 0.2 s of audio at 44.1 kHz.
 constexpr std::size_t kChunkFrames = 8192;
+
+// The libebur128 channel type for a speaker, by its ITU position, which sets its
+// weight. hasSidePair says whether the stream also carries SL and SR, which
+// moves the back pair from the surround position (+-110 degrees) to the rear
+// (+-135 degrees).
+[[nodiscard]] int ebur128ChannelFor(ChannelPosition p, bool hasSidePair) noexcept {
+    switch (p) {
+        // A mono channel counts once, as a front speaker; libebur128's dual-mono
+        // type would count it twice.
+        case ChannelPosition::Mono:        return EBUR128_LEFT;
+        case ChannelPosition::FrontLeft:   return EBUR128_LEFT;
+        case ChannelPosition::FrontRight:  return EBUR128_RIGHT;
+        case ChannelPosition::FrontCenter: return EBUR128_CENTER;
+        case ChannelPosition::Lfe:         return EBUR128_UNUSED;
+        case ChannelPosition::BackLeft:
+            return hasSidePair ? EBUR128_Mp135 : EBUR128_Mp110;
+        case ChannelPosition::BackRight:
+            return hasSidePair ? EBUR128_Mm135 : EBUR128_Mm110;
+        case ChannelPosition::BackCenter:         return EBUR128_Mp180;
+        case ChannelPosition::SideLeft:           return EBUR128_Mp090;
+        case ChannelPosition::SideRight:          return EBUR128_Mm090;
+        case ChannelPosition::FrontLeftOfCenter:  return EBUR128_MpSC;
+        case ChannelPosition::FrontRightOfCenter: return EBUR128_MmSC;
+        case ChannelPosition::TopCenter:          return EBUR128_Tp000;
+        case ChannelPosition::TopFrontLeft:       return EBUR128_Up030;
+        case ChannelPosition::TopFrontCenter:     return EBUR128_Up000;
+        case ChannelPosition::TopFrontRight:      return EBUR128_Um030;
+        case ChannelPosition::TopBackLeft:        return EBUR128_Up135;
+        case ChannelPosition::TopBackCenter:      return EBUR128_Up180;
+        case ChannelPosition::TopBackRight:       return EBUR128_Um135;
+    }
+    return EBUR128_UNUSED;
+}
 
 }  // namespace
 
@@ -129,6 +168,24 @@ ReplayGainScanner::Status ReplayGainScanner::addTrack(
             *error = "ebur128_init failed (unsupported format or out of memory)";
         }
         return Status::OpenFailed;
+    }
+
+    // Each channel takes its speaker's type, so it carries its own BS.1770
+    // weight; with no positions, libebur128's default map stays.
+    const ChannelPositionList positions = channelPositionsFor(fmt);
+    const bool hasSidePair =
+        std::ranges::find(positions, ChannelPosition::SideLeft) != positions.end() &&
+        std::ranges::find(positions, ChannelPosition::SideRight) != positions.end();
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+        if (ebur128_set_channel(st, static_cast<unsigned int>(i),
+                                ebur128ChannelFor(positions[i], hasSidePair)) !=
+            EBUR128_SUCCESS) {
+            if (error) {
+                *error = "ebur128_set_channel failed";
+            }
+            ebur128_destroy(&st);
+            return Status::OpenFailed;
+        }
     }
 
     // 3. Decode to end of stream, feeding every frame. The IDecoder contract is

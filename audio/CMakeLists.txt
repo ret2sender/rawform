@@ -50,7 +50,8 @@
 # the library, linked PRIVATE like every other codec, with its header kept out
 # of the public interface by the scanner's pimpl. ReplayGainScannerTest drives
 # the scanner with a synthetic in-memory signal through an injected factory, so
-# it needs no codec dependency.
+# it needs no codec dependency; it links libebur128 itself only to measure the
+# same signal on libebur128's default channel map.
 #
 # Sanitizers: configure with -DRAWFORM_SANITIZE=thread for the concurrency
 # soaks (RingBufferTest and EngineTest); =address builds ASan+UBSan together,
@@ -460,12 +461,16 @@ add_test(NAME ConformanceTest COMMAND ConformanceTest)
 
 # ReplayGain scanning: the ReplayGainScanner measurement test. Like EngineTest it
 # is codec-free, injecting a synthetic IDecoderFactory that emits a known sine or
-# silence, so it links only the library (the libebur128 measurement runs inside
-# rawform_audio) and reaches the scanner through its PUBLIC header, needing no src/
-# include. Assertions are STRUCTURAL (bounded deltas) because loudness is a DSP
-# result.
+# silence, and it reaches the scanner through its PUBLIC header. Its streams name
+# their speakers with ChannelPositions.h, hence src/ on its include path, and it
+# links libebur128 to measure the same streams on libebur128's default channel
+# map, which the scanner's results must equal for the layouts that map weighs
+# right. Most assertions are STRUCTURAL (bounded deltas) because loudness is a
+# DSP result.
 add_executable(ReplayGainScannerTest tests/ReplayGainScannerTest.cpp)
-target_link_libraries(ReplayGainScannerTest PRIVATE rawform_audio)
+target_link_libraries(ReplayGainScannerTest PRIVATE rawform_audio Ebur128::ebur128)
+target_include_directories(ReplayGainScannerTest
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(ReplayGainScannerTest PRIVATE ${_rawform_warnings})
 add_test(NAME ReplayGainScannerTest COMMAND ReplayGainScannerTest)
 
