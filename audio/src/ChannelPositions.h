@@ -386,32 +386,95 @@ channelPositionsFor(const AudioFormat& format) noexcept {
     return list;
 }
 
+namespace detail {
+
+// A stream's only surround pair, back or side: the source channels that hold it,
+// and the other pair, whose outputs it takes on a device that names only those.
+struct LonePair {
+    std::size_t     left       = 0;
+    std::size_t     right      = 0;
+    ChannelPosition otherLeft  = ChannelPosition::SideLeft;
+    ChannelPosition otherRight = ChannelPosition::SideRight;
+};
+
+// The stream's lone surround pair; nullopt when it names both pairs, neither, or a
+// single speaker of one.
+[[nodiscard]] constexpr std::optional<LonePair>
+lonePair(const ChannelPositionList& source) noexcept {
+    const auto index = [&source](ChannelPosition p) -> std::optional<std::size_t> {
+        const ChannelPosition* it = std::ranges::find(source, p);
+        if (it == source.end()) {
+            return std::nullopt;
+        }
+        return static_cast<std::size_t>(it - source.begin());
+    };
+    const auto bl = index(ChannelPosition::BackLeft);
+    const auto br = index(ChannelPosition::BackRight);
+    const auto sl = index(ChannelPosition::SideLeft);
+    const auto sr = index(ChannelPosition::SideRight);
+    if (bl && br && !sl && !sr) {
+        return LonePair{.left       = *bl,
+                        .right      = *br,
+                        .otherLeft  = ChannelPosition::SideLeft,
+                        .otherRight = ChannelPosition::SideRight};
+    }
+    if (sl && sr && !bl && !br) {
+        return LonePair{.left       = *sl,
+                        .right      = *sr,
+                        .otherLeft  = ChannelPosition::BackLeft,
+                        .otherRight = ChannelPosition::BackRight};
+    }
+    return std::nullopt;
+}
+
+}  // namespace detail
+
 /// Routes a stream's channels onto a device's. device holds, for each device
 /// channel, the position the device's speaker configuration names there, or
 /// nullopt where it names none of the table's. map gets one entry per device
 /// channel: the source channel to play there, or -1 for silence. A source speaker
-/// the device names exactly once goes to that channel. Every other speaker keeps
-/// its own index while that channel is still free, and is dropped otherwise, so
-/// a device that names nothing gets the identity and a source wider than the
-/// device keeps its first channels.
+/// the device names exactly once goes to that channel. A source with only one
+/// surround pair, back or side, that the device names neither speaker of, takes
+/// the device's other pair when the device names each of its speakers once, on
+/// channels still free: 5.1 files name the same two speakers by either pair, so a
+/// 5.1's surrounds reach whichever surround outputs the device has. Every other
+/// speaker keeps its own index while that channel is still free, and is dropped
+/// otherwise, so a device that names nothing gets the identity and a source wider
+/// than the device keeps its first channels.
 constexpr void routeToDevice(const ChannelPositionList&                      source,
                              std::span<const std::optional<ChannelPosition>> device,
                              std::span<std::int32_t> map) noexcept {
     const std::size_t channels = std::min(device.size(), map.size());
-    std::ranges::fill(map, -1);
-    std::array<bool, kMaxPositionedChannels> placed{};
-    for (std::size_t i = 0; i < source.size(); ++i) {
-        std::size_t hits = 0;
-        std::size_t at   = 0;
+    // The device channel the configuration names p on, when it names p exactly once.
+    const auto namedOnce = [&](ChannelPosition p) -> std::optional<std::size_t> {
+        std::optional<std::size_t> at;
         for (std::size_t d = 0; d < channels; ++d) {
-            if (device[d] == source[i]) {
-                ++hits;
+            if (device[d] == p) {
+                if (at) {
+                    return std::nullopt;
+                }
                 at = d;
             }
         }
-        if (hits == 1) {
-            map[at]   = static_cast<std::int32_t>(i);
+        return at;
+    };
+    std::ranges::fill(map, -1);
+    std::array<bool, kMaxPositionedChannels> placed{};
+    for (std::size_t i = 0; i < source.size(); ++i) {
+        if (const auto d = namedOnce(source[i])) {
+            map[*d]   = static_cast<std::int32_t>(i);
             placed[i] = true;
+        }
+    }
+    if (const auto pair = detail::lonePair(source);
+        pair && !placed[pair->left] && !placed[pair->right]) {
+        const auto left  = namedOnce(pair->otherLeft);
+        const auto right = namedOnce(pair->otherRight);
+        if (left && right && map[*left] == -1 && map[*right] == -1) {
+            map[*left]          = static_cast<std::int32_t>(pair->left);
+            map[*right]         = static_cast<std::int32_t>(pair->right);
+            placed[pair->left]  = true;
+            placed[pair->right] = true;
         }
     }
     for (std::size_t i = 0; i < source.size() && i < channels; ++i) {

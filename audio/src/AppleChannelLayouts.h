@@ -20,11 +20,13 @@
 
 // AppleChannelLayouts.h
 //
-// CoreAudio's channel layout vocabulary as a CAF or AIFF channel layout chunk
-// carries it, read without the CoreAudio headers: the chunk is the same on every
-// platform, so its reading is portable code. A label names one speaker. Labels 1
-// to 18 are the WAVEFORMATEXTENSIBLE speakers in bit order; a few more are
-// Apple's own names for speakers the position table already has.
+// CoreAudio's channel layout vocabulary, read without the CoreAudio headers: as a
+// CAF or AIFF channel layout chunk carries it, the same on every platform, and as
+// a macOS device's speaker configuration names its outputs, once CoreAudioSink has
+// expanded it to one label per channel. Both readings are portable code. A label
+// names one speaker. Labels 1 to 18 are the WAVEFORMATEXTENSIBLE speakers in bit
+// order; a few more are Apple's own names for speakers the position table already
+// has.
 //
 // One pair reads by the whole layout. Apple's 7.1 layouts call their side pair
 // LeftSurround and RightSurround and their rear pair RearSurroundLeft and
@@ -33,6 +35,12 @@
 // RightSurround are the side pair in a layout that also names a rear surround,
 // and the back pair otherwise; read one label at a time, a 7.1 would put its
 // side pair on the rear speakers and its rear pair nowhere.
+//
+// A device's configuration reads by the source it plays as well. Since a 5.1's
+// only surround pair and a 7.1's side pair share those two labels, a device's
+// LeftSurround and RightSurround take a source's only surround pair, back or side,
+// and its rear surround pair then takes nothing; they are the side pair only for a
+// source that names both pairs.
 //
 // A layout tag names a whole layout, which CoreAudio expands to one label per
 // channel; the table below holds that expansion for the tags libsndfile does
@@ -141,6 +149,39 @@ constexpr void appleLabelPositions(
             positions[i] = ChannelPosition::SideLeft;
         } else if (rears && label == kAppleLabelRightSurround) {
             positions[i] = ChannelPosition::SideRight;
+        } else {
+            positions[i] = appleLabelPosition(label);
+        }
+    }
+}
+
+/// The positions a device's speaker configuration names, one label per device
+/// channel, as a stream with source's speakers meets them: positions[d] for
+/// labels[d], over the shorter of the two. For a source that names both surround
+/// pairs, the labels read as appleLabelPositions has them. For any other source,
+/// LeftSurround and RightSurround are the back pair, which the source's only
+/// surround pair matches or takes (routeToDevice), and the rear surround labels
+/// name no position on a device that also names LeftSurround or RightSurround.
+constexpr void appleDevicePositions(
+    std::span<const std::uint32_t> labels, const ChannelPositionList& source,
+    std::span<std::optional<ChannelPosition>> positions) noexcept {
+    const auto names = [&source](ChannelPosition p) {
+        return std::ranges::find(source, p) != source.end();
+    };
+    if (names(ChannelPosition::BackLeft) && names(ChannelPosition::BackRight) &&
+        names(ChannelPosition::SideLeft) && names(ChannelPosition::SideRight)) {
+        appleLabelPositions(labels, positions);
+        return;
+    }
+    const bool surround = std::ranges::any_of(labels, [](std::uint32_t label) {
+        return label == kAppleLabelLeftSurround || label == kAppleLabelRightSurround;
+    });
+    const std::size_t count = std::min(labels.size(), positions.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::uint32_t label = labels[i];
+        if (surround && (label == kAppleLabelRearSurroundLeft ||
+                         label == kAppleLabelRearSurroundRight)) {
+            positions[i] = std::nullopt;
         } else {
             positions[i] = appleLabelPosition(label);
         }

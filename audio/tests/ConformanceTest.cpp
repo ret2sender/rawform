@@ -862,6 +862,45 @@ void checkDeviceRouting() {
     CHECK((route(6, 0x3F,
                  {P::FrontLeft, P::FrontRight, P::FrontLeft, P::Lfe, P::BackLeft,
                   P::BackRight, P::FrontCenter}) == Map{0, 1, -1, 3, 4, 5, 2}));
+
+    // A device configured with CoreAudio labels, read for the source it plays
+    // (appleDevicePositions). The labels are CoreAudioBaseTypes.h's numbers.
+    const auto onLabels = [&route](std::uint16_t channels, std::uint32_t mask,
+                                   std::initializer_list<std::uint32_t> labels) {
+        Speakers device(labels.size());
+        rawform::audio::appleDevicePositions(
+            std::span(labels.begin(), labels.size()),
+            rawform::audio::channelPositionsFor(AudioFormat{
+                .sampleRate = 48000, .channels = channels, .channelMask = mask}),
+            device);
+        return route(channels, mask, device);
+    };
+    // Apple 7.1 (L R C LFE Ls Rs Rls Rrs): a 7.1's side pair goes to Ls and Rs, its
+    // back pair to Rls and Rrs.
+    CHECK((onLabels(8, 0, {1, 2, 3, 4, 5, 6, 33, 34}) == Map{0, 1, 2, 3, 6, 7, 4, 5}));
+    // A 5.1's surround pair goes to Ls and Rs, the sides; read by the device's own
+    // set alone, Rls and Rrs would be the back pair and take it.
+    CHECK((onLabels(6, 0, {1, 2, 3, 4, 5, 6, 33, 34}) ==
+           Map{0, 1, 2, 3, 4, 5, -1, -1}));
+    constexpr std::array<std::uint32_t, 8> apple71 = {1, 2, 3, 4, 5, 6, 33, 34};
+    Speakers setWise(apple71.size());
+    rawform::audio::appleLabelPositions(apple71, setWise);
+    CHECK((route(6, 0, setWise) == Map{0, 1, 2, 3, -1, -1, 4, 5}));
+    // A 5.1 (side) on a 5.1 configured L R Ls Rs C LFE: its side pair, which the
+    // device does not name, takes Ls and Rs rather than the center's and the LFE's
+    // channel numbers.
+    CHECK((onLabels(6, 0x060F, {1, 2, 5, 6, 3, 4}) == Map{0, 1, 4, 5, 2, 3}));
+    // A 6.1 (FL FR FC LFE BC SL SR) on MPEG 6.1 A (L R C LFE Ls Rs Cs), likewise.
+    CHECK((onLabels(7, 0, {1, 2, 3, 4, 5, 6, 9}) == Map{0, 1, 2, 3, 5, 6, 4}));
+    // Atmos 7.1.4 (L R C LFE Ls Rs Rls Rrs Vhl Vhr Ltr Rtr).
+    CHECK((onLabels(12, 0x2D63F, {1, 2, 3, 4, 5, 6, 33, 34, 13, 15, 52, 54}) ==
+           Map{0, 1, 2, 3, 6, 7, 4, 5, 8, 9, 10, 11}));
+    // BlackHole's default labels name both pairs; a 5.1 keeps the back one.
+    CHECK((onLabels(6, 0, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}) ==
+           Map{0, 1, 2, 3, 4, 5, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}));
+    // A source with both pairs takes no other pair: a 7.1 on a 5.1 keeps its back
+    // pair, and its side pair has no channel left.
+    CHECK((onLabels(8, 0, {1, 2, 3, 4, 5, 6}) == Map{0, 1, 2, 3, 4, 5}));
 }
 
 // The move between two orders of the same speakers (channelOrderBetween), which
@@ -1315,7 +1354,9 @@ constexpr std::uint32_t kLabelLeftSideSurround     = 55;
 constexpr std::uint32_t kLabelRightSideSurround    = 56;
 constexpr std::uint32_t kLabelLeftBackSurround     = 63;
 constexpr std::uint32_t kLabelUnknown              = 0xFFFFFFFFu;
-constexpr std::uint32_t kBitLeft                   = 1u << 0;
+constexpr std::uint32_t kLabelUnused               = 0;
+constexpr std::uint32_t kLabelDiscrete1            = (1u << 16) | 1;
+constexpr std::uint32_t kBitLeft                  = 1u << 0;
 constexpr std::uint32_t kBitRight                  = 1u << 1;
 constexpr std::uint32_t kBitCenter                 = 1u << 2;
 constexpr std::uint32_t kBitLFEScreen              = 1u << 3;
@@ -1387,6 +1428,82 @@ void checkAppleLabels() {
     CHECK(appleLabelsRead(
         {kLabelLeftWide, kLabelLeftTopMiddle, kLabelLeftBackSurround, kLabelUnknown},
         {std::nullopt, std::nullopt, std::nullopt, std::nullopt}));
+}
+
+// Whether a device's labels, one per device channel, read as want for a source of
+// channels channels with speaker mask mask.
+bool appleDeviceReads(std::uint16_t channels, std::uint32_t mask,
+                      std::initializer_list<std::uint32_t>                  labels,
+                      std::initializer_list<std::optional<ChannelPosition>> want) {
+    std::vector<std::optional<ChannelPosition>> got(labels.size());
+    rawform::audio::appleDevicePositions(
+        std::span(labels.begin(), labels.size()),
+        rawform::audio::channelPositionsFor(
+            AudioFormat{.sampleRate = 48000, .channels = channels, .channelMask = mask}),
+        got);
+    return std::ranges::equal(got, want);
+}
+
+// A device's speaker configuration read for the source it plays: Apple's 7.1 Ls and
+// Rs are the side pair for a source with both surround pairs, and the back pair for
+// any other, its Rls and Rrs then naming nothing; the Atmos top rear labels are the
+// top back pair; a device with no rear surround reads alike for every source; a
+// label that names no position reads as none.
+void checkAppleDevicePositions() {
+    using P = ChannelPosition;
+    CHECK(appleDeviceReads(8, 0,
+                           {kLabelLeft, kLabelRight, kLabelCenter, kLabelLFEScreen,
+                            kLabelLeftSurround, kLabelRightSurround,
+                            kLabelRearSurroundLeft, kLabelRearSurroundRight},
+                           {P::FrontLeft, P::FrontRight, P::FrontCenter, P::Lfe,
+                            P::SideLeft, P::SideRight, P::BackLeft, P::BackRight}));
+    for (const std::uint32_t mask : {0x003Fu, 0x060Fu}) {
+        CHECK(appleDeviceReads(6, mask,
+                               {kLabelLeft, kLabelRight, kLabelCenter, kLabelLFEScreen,
+                                kLabelLeftSurround, kLabelRightSurround,
+                                kLabelRearSurroundLeft, kLabelRearSurroundRight},
+                               {P::FrontLeft, P::FrontRight, P::FrontCenter, P::Lfe,
+                                P::BackLeft, P::BackRight, std::nullopt, std::nullopt}));
+    }
+    CHECK(appleDeviceReads(12, 0x2D63F,
+                           {kLabelLeft, kLabelRight, kLabelCenter, kLabelLFEScreen,
+                            kLabelLeftSurround, kLabelRightSurround,
+                            kLabelRearSurroundLeft, kLabelRearSurroundRight,
+                            kLabelVerticalHeightLeft, kLabelVerticalHeightRight,
+                            kLabelLeftTopRear, kLabelRightTopRear},
+                           {P::FrontLeft, P::FrontRight, P::FrontCenter, P::Lfe,
+                            P::SideLeft, P::SideRight, P::BackLeft, P::BackRight,
+                            P::TopFrontLeft, P::TopFrontRight, P::TopBackLeft,
+                            P::TopBackRight}));
+    CHECK(appleDeviceReads(6, 0,
+                           {kLabelLeft, kLabelRight, kLabelCenter, kLabelLFEScreen,
+                            kLabelRearSurroundLeft, kLabelRearSurroundRight},
+                           {P::FrontLeft, P::FrontRight, P::FrontCenter, P::Lfe,
+                            P::BackLeft, P::BackRight}));
+
+    // Labels 1 to 16, BlackHole 16ch's default: the first 16 speakers in WAVE order,
+    // for a source with one surround pair and for one with both.
+    const auto& order = rawform::audio::detail::kMaskOrder;
+    std::array<std::uint32_t, 16>    wave16{};
+    std::array<std::optional<P>, 16> want{};
+    for (std::uint32_t label = 1; label <= 16; ++label) {
+        wave16[label - 1] = label;
+        want[label - 1]   = order[label - 1];
+    }
+    for (const std::uint16_t channels : {std::uint16_t{6}, std::uint16_t{8}}) {
+        std::array<std::optional<P>, 16> got{};
+        rawform::audio::appleDevicePositions(
+            wave16,
+            rawform::audio::channelPositionsFor(
+                AudioFormat{.sampleRate = 48000, .channels = channels, .channelMask = 0}),
+            got);
+        CHECK(got == want);
+    }
+
+    CHECK(appleDeviceReads(6, 0,
+                           {kLabelUnknown, kLabelUnused, kLabelDiscrete1,
+                            kLabelLeftTopMiddle},
+                           {std::nullopt, std::nullopt, std::nullopt, std::nullopt}));
 }
 
 // The CAF and AIFF layout tags libsndfile 1.2.2 reports a channel map for, each
@@ -1953,6 +2070,7 @@ int main() {
     checkDeviceRouting();
     checkChannelOrderBetween();
     checkAppleLabels();
+    checkAppleDevicePositions();
     checkAppleLayoutTags();
 
     // The fixture table is positional on purpose: nine columns per row read as a
