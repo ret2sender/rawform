@@ -233,6 +233,13 @@ jobs:
           fi
           exit "$status"
 
+      # Every Mach-O in the bundle against the macOS the bundle declares
+      # (LSMinimumSystemVersion): dyld refuses a library built for a newer
+      # macOS than the one running, so one such file raises the dmg's real
+      # floor whatever the plist says. The log lists every file's minimum.
+      - name: Check the macOS floor
+        run: scripts/check-macos-floor.sh build/app-release/rawform.app
+
       - name: Collect artifact
         run: |
           mkdir -p dist
