@@ -39,8 +39,12 @@ volume, and its bit depth:
   muted; the player bar then reads "(Volume Adjusted by System)". CoreAudio
   does not say whether a device applies its volume to the samples or turns
   down its analog output, so any volume below full counts, and the claim is
-  conservative on a device that does the latter. A device with no volume
-  control counts nothing.
+  conservative on a device that does the latter. Such a device reads
+  "(Volume Adjusted by System)" whenever its volume is below full, although
+  the stream it receives is untouched. A device with no volume control
+  counts nothing. To keep the samples untouched for certain, leave the
+  system volume at full and set the listening level on the DAC or the
+  amplifier.
 - The depth is the physical format of the device's output stream, the one
   Audio MIDI Setup shows. A float format, which the built-in speakers use,
   carries any source's depth; a device set to an integer format with fewer
