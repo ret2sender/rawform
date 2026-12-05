@@ -62,6 +62,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   or while the device is set to fewer bits than the track.
 - Ogg FLAC files play through libFLAC, the reference FLAC decoder, including
   in builds without FFmpeg, where they did not play at all.
+- MP4 and M4A files go straight to FFmpeg, so one holding a steady tone, such
+  as a test signal, no longer opens as MP3 and plays noise. A build without
+  FFmpeg reports that it cannot open them.
 - Multichannel files decoded through FFmpeg are declared to the audio system
   with their real speaker layout. In 4.0, 2.1, quad with side surrounds, and
   AC3 or DTS 5.1, no channel goes to the wrong speaker any more (the center or

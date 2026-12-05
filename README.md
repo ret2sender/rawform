@@ -204,11 +204,13 @@ decoder that opens wins.
   other containers libsndfile handles).
 - **FFmpeg fallback** (optional, on by default when FFmpeg is found): Ogg
   Vorbis, Opus, AAC, ALAC/M4A, WMA, AC3, DTS, and the rest of the long tail.
-  The native decoders are always tried first; FFmpeg only catches what they
-  decline. Vorbis and Opus are declined by the libsndfile decoder on purpose
-  when FFmpeg is in the build, because FFmpeg reports their live bitrate and
-  libsndfile cannot; a build without FFmpeg plays them through libsndfile
-  with a zero bitrate reading.
+  Files whose leading bytes mark a format only FFmpeg decodes (MP4 and M4A,
+  AC3, DTS, raw AAC, WMA) go straight to FFmpeg, and a build without FFmpeg
+  cannot open them; everything else tries the native decoders first, and
+  FFmpeg catches what they decline. Vorbis and Opus are declined by the
+  libsndfile decoder on purpose when FFmpeg is in the build, because FFmpeg
+  reports their live bitrate and libsndfile cannot; a build without FFmpeg
+  plays them through libsndfile with a zero bitrate reading.
 
 The playlist import filter (which extensions drag and drop, Add files and
 Add folder accept) is one list in `ui/Sources/media/TrackScanner.cpp`

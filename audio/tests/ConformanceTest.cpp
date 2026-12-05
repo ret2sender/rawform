@@ -39,7 +39,9 @@
 // direct proof that the FFmpeg fallback never shadows a native reference decoder,
 // that Ogg FLAC reaches libFLAC under an .oga or a .flac name, and that an
 // ADTS-AAC stream (whose frame sync sniffs as MP3) correctly falls through
-// libmpg123 to FFmpeg.
+// libmpg123 to FFmpeg. An ISO BMFF head in front of a whole MP3
+// (checkFtypRouting) proves, in both builds, that an "ftyp" file reaches no
+// native decoder.
 //
 // Two tiers, because lossy and lossless differ in what can be asserted:
 //   - STRICT (PCM, FLAC): exact frame math. The fixture is a known ramp; decoded
@@ -672,6 +674,62 @@ void checkProbe(const Fixture& fx, const char* expectedLabel) {
     std::remove(path.c_str());
 }
 #endif
+
+// ---------------------------------------------------------------------------
+// An ISO BMFF head ("ftyp" at byte 4) reaches no native decoder. The stub is an
+// M4A head (an ftyp box, then a free box) in front of a whole MP3, so libmpg123
+// would open it by resyncing past the 32 stub bytes: the path by which a
+// steady-tone M4A opens as bogus MP3. The .mp3 row shows the extension hint
+// cannot put libmpg123 back. With FFmpeg, whether the stub opens is FFmpeg's
+// call; without it the cascade is empty, so the open fails with the bare
+// sentence and no decoder's own error.
+[[nodiscard]] const char* decoderKindName(DecoderKind k) noexcept {
+    switch (k) {
+        case DecoderKind::Unknown: return "Unknown";
+        case DecoderKind::Sndfile: return "SndfileDecoder";
+        case DecoderKind::Flac:    return "FlacDecoder";
+        case DecoderKind::Mpg123:  return "Mpg123Decoder";
+        case DecoderKind::Ffmpeg:  return "FfmpegDecoder";
+    }
+    return "?";
+}
+
+void checkFtypRouting() {
+    // A 24-byte ftyp box (major brand "M4A ", minor version 0x200, compatible
+    // brands "M4A " and "isom"), then an 8-byte free box.
+    static constexpr unsigned char kHead[] = {
+        0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'M', '4', 'A', ' ',
+        0x00, 0x00, 0x02, 0x00, 'M', '4', 'A', ' ', 'i', 's', 'o', 'm',
+        0x00, 0x00, 0x00, 0x08, 'f', 'r', 'e', 'e'};
+    std::vector<unsigned char> bytes(std::begin(kHead), std::end(kHead));
+    bytes.insert(bytes.end(), std::begin(kMp3), std::end(kMp3));
+
+    for (const char* path : {"rawform_conf_ftyp.m4a", "rawform_conf_ftyp_as_mp3.mp3"}) {
+        std::printf("[conformance] ftyp %s\n", path);
+        if (!writeBytes(path, bytes.data(), bytes.size())) {
+            std::fprintf(stderr, "fixture creation failed for %s\n", path);
+            CHECK(false);
+            std::remove(path);
+            continue;
+        }
+        DecoderFactory            factory;
+        std::string               err;
+        std::unique_ptr<IDecoder> dec = factory.open(path, &err);
+        if (dec) {
+            std::printf("  opened via %s\n", decoderKindName(dec->sourceInfo().decoder));
+        } else {
+            std::printf("  not opened: %s\n", err.c_str());
+        }
+#if RAWFORM_HAVE_FFMPEG
+        CHECK(dec == nullptr || dec->sourceInfo().decoder == DecoderKind::Ffmpeg);
+#else
+        CHECK(dec == nullptr);
+        CHECK(err == std::string("no decoder could open '") + path + "'");
+#endif
+        dec.reset();
+        std::remove(path);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // The positions a sink declares for a format (ChannelPositions.h). A mask names
@@ -2094,6 +2152,7 @@ int main() {
         std::printf("[conformance] %s\n", fx.name);
         runBattery(fx);
     }
+    checkFtypRouting();
 
     {
         // FLAC files that name 4.0 in a WAVEFORMATEXTENSIBLE_CHANNEL_MASK comment,

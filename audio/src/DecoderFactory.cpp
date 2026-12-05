@@ -30,7 +30,8 @@
 //      frame sync (0xFF Ex) is MP3; "RIFF"/"FORM"/".snd"/"caff" is a
 //      libsndfile container; "OggS" is an Ogg container, and Ogg FLAC when its
 //      first packet opens with the Ogg FLAC mapping header; the AC-3, DTS, ADTS,
-//      and ASF sync words are FFmpeg-only elementary streams or containers.
+//      and ASF sync words, and an ISO base media "ftyp" box at byte 4 (MP4,
+//      M4A), are FFmpeg-only elementary streams or containers.
 //      An "ID3" prefix is a tag, not a format: the sniff skips the ID3v2 tag
 //      (its syncsafe size, plus the footer when flagged) and classifies the
 //      bytes that follow it by the same rules, so an ID3-tagged ADTS or FLAC
@@ -67,10 +68,10 @@
 //      which is the long tail (AAC/M4A, AC3, DTS, Opus, ALAC, WMA, and so on).
 //      It is never moved to front by the extension hint and never removed; it
 //      simply catches the fall-through. The sniffed FFmpeg-only kinds (AC-3,
-//      DTS, ADTS, ASF) get an EMPTY native list so FFmpeg is reached directly;
-//      the unsniffed long tail (an M4A "ftyp" box, for instance) pays a few
-//      failed native opens first, which is accepted. The whole FFmpeg branch
-//      compiles out when RAWFORM_HAVE_FFMPEG is 0.
+//      DTS, ADTS, ASF, ISO base media) get an EMPTY native list so FFmpeg is
+//      reached directly; the unsniffed rest of the long tail (WavPack, APE,
+//      Musepack, TTA) still meets the native decoders first. The whole FFmpeg
+//      branch compiles out when RAWFORM_HAVE_FFMPEG is 0.
 //
 // An env-gated diagnostic (RAWFORM_DECODER_LOG set to anything) prints which
 // decoder won for each opened path. It is silent by default and is the
@@ -121,7 +122,7 @@ enum class Dec {
 // Ogg splits in two: "OggFlac" is FLAC in Ogg, which libFLAC opens through its
 // Ogg entry point, and "Ogg" is any other Ogg stream (Vorbis, Opus), which routes
 // only to libsndfile or FFmpeg, never to the FLAC or MP3 decoders.
-enum class Sniff { Flac, OggFlac, Mp3, Ogg, Ac3, Dts, Wma, Adts, Sndfile, Unknown };
+enum class Sniff { Flac, OggFlac, Mp3, Ogg, Ac3, Dts, Wma, Adts, Mp4, Sndfile, Unknown };
 
 // Enough for every signature below, the longest being Ogg FLAC's: a 27-byte page
 // header, its segment table, then the 5-byte mapping header that opens the first
@@ -223,6 +224,18 @@ Sniff classifyBytes(const unsigned char* b, std::size_t n) {
     if (starts("RIFF", 4) || starts("FORM", 4) || starts(".snd", 4) ||
         starts("caff", 4)) {
         return Sniff::Sndfile;
+    }
+    // ISO base media (MP4, M4A, M4B, 3GP, QuickTime with an ftyp box, HEIF): the
+    // file opens with an ftyp box, a 4-byte size and then "ftyp". FFmpeg only,
+    // for the same reason as AC3/DTS/ASF: libmpg123's resync scan can lock onto
+    // a consistent false MPEG frame sync in the payload (a steady-tone AAC or
+    // ALAC track does) and open the file as bogus "MP3". Every brand counts: no
+    // native decoder reads any of them, and FFmpeg declines a brand it cannot
+    // decode on its own. Tested last because it is the one signature that does
+    // not start at byte 0; an ftyp box is far smaller than 16 MiB, so its size
+    // puts 0x00 there, which no signature above starts with.
+    if (matchAt(4, "ftyp", 4)) {
+        return Sniff::Mp4;
     }
     return Sniff::Unknown;
 }
@@ -355,7 +368,8 @@ std::unique_ptr<IDecoder> DecoderFactory::open(const std::string& path,
         // "MP3"). So: Sndfile, then the terminal FFmpeg appended below, and
         // nothing else.
         case Sniff::Ogg:     order = {Dec::Sndfile}; break;
-        // Raw AC3 / DTS / ADTS-AAC elementary stream, or an ASF / WMA container.
+        // Raw AC3 / DTS / ADTS-AAC elementary stream, an ASF / WMA container, or
+        // an ISO base media container (MP4, M4A, and the rest of the family).
         // No native decoder reads any of these, and offering them to
         // Mpg123Decoder triggers a frame-sync false positive (it opens as bogus
         // "MP3" and the cascade never reaches FFmpeg), the same hazard the Ogg
@@ -367,7 +381,8 @@ std::unique_ptr<IDecoder> DecoderFactory::open(const std::string& path,
         case Sniff::Ac3:
         case Sniff::Dts:
         case Sniff::Wma:
-        case Sniff::Adts:    order = {}; break;
+        case Sniff::Adts:
+        case Sniff::Mp4:     order = {}; break;
         case Sniff::Sndfile:
         case Sniff::Unknown: order = {Dec::Sndfile, Dec::Flac, Dec::Mp3}; break;
     }
