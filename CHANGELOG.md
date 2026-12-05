@@ -32,6 +32,10 @@ Flatpak uses.
 - `scripts/macos-loopback-layouts.py`: a developer check of the macOS speaker
   layouts through a virtual 16-channel device (BlackHole 16ch), no speakers
   needed.
+- `scripts/build-macos-deps.sh` builds the macOS disk image's libraries from
+  the pinned sources, and `make DEPS_PREFIX=<prefix> dmg` builds the image
+  against them; the README's Packaging section gives the commands a release
+  runs.
 
 ### Changed
 
