@@ -446,9 +446,9 @@ suffix so they cannot masquerade as releases.
 
 Built this way, the image carries Homebrew's libraries, which do not load on
 a macOS older than the one they were built for; the linker warns when that
-is newer than the bundle's minimum. To build the image the way a release does, with the
-pinned libraries (the first command needs the network and builds FFmpeg,
-so it takes a while):
+is newer than the bundle's minimum. To build the image the way a release
+does, with the pinned libraries (the first command needs the network and
+builds FFmpeg, so it takes a while):
 
 ```sh
 scripts/build-macos-deps.sh build/deps-macos
