@@ -206,15 +206,15 @@ FFmpeg libraries into the bundle.
 **Built from pinned sources.** `scripts/build-macos-deps.sh` builds every
 non-Qt library the bundle carries from the sources listed in
 `packaging/LIBRARY_VERSIONS.txt`: each git source is checked out at its tag
-and refused unless it is the pinned commit, and the mpg123 tarball is
-refused unless it matches its sha256. Where the Flatpak builds the same
-library, the script uses the manifest's options. The list and the script
-are the record of what was built and how:
+and refused unless it is the pinned commit, and the mpg123 and libvorbis
+tarballs are each refused unless they match their sha256. Where the Flatpak
+builds the same library, the script uses the manifest's options. The list
+and the script are the record of what was built and how:
 
 | Component | Pinned version | License | Source |
 |-----------|----------------|---------|--------|
 | libogg | 1.3.6 | BSD 3-Clause | https://github.com/xiph/ogg |
-| libvorbis / libvorbisenc | 1.3.7 | BSD 3-Clause | https://github.com/xiph/vorbis |
+| libvorbis / libvorbisenc | 1.3.7 | BSD 3-Clause | https://github.com/xiph/vorbis/releases/ |
 | Opus | 1.6.1 | BSD 3-Clause | https://github.com/xiph/opus |
 | libFLAC | 1.5.0 | BSD 3-Clause | https://github.com/xiph/flac |
 | libmpg123 | 1.33.6 | LGPL v2.1 | https://downloads.sourceforge.net/mpg123/ |

@@ -181,9 +181,25 @@ build_libogg() {
 }
 
 build_libvorbis() {
-    # The 2020 release declares a pre-3.5 cmake_minimum_required, which
-    # CMake 4 refuses without this documented policy floor.
-    cmake_build "$1" -DBUILD_TESTING=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    # The release tarball's libtool build gives the libraries their
+    # conventional names and version fields (libvorbis.0.dylib, current
+    # 5.9.0), which the CMake build of the same release does not. configure
+    # sets its own optimization flags, so CFLAGS only adds the target.
+    (
+        cd "$1"
+        # Its Darwin flags include -force_cpusubtype_ALL, an obsolete linker
+        # option that current Apple linkers refuse; rewriting configure in
+        # place keeps its mode.
+        sed 's/ -force_cpusubtype_ALL//g' configure > configure.tmp
+        cat configure.tmp > configure
+        rm configure.tmp
+        ./configure --prefix="$PREFIX" --disable-static \
+            --disable-dependency-tracking --disable-docs --disable-examples \
+            --with-ogg="$PREFIX" \
+            CFLAGS="$MINFLAG" LDFLAGS="$MINFLAG"
+        make -j"$JOBS"
+        make install
+    )
 }
 
 build_opus() {
