@@ -233,8 +233,7 @@ Notes:
   --disable-avfilter --disable-swscale --disable-encoders --disable-muxers`.
   It links no external codec library, so the bundle carries no x264, x265,
   SVT-AV1, libvpx, dav1d, LAME or OpenSSL. Outside the bundle it links only
-  the system zlib and the CoreFoundation, CoreVideo and CoreMedia system
-  frameworks.
+  the system zlib.
 - **yaml-cpp is modified** the same way as in the Flatpak: the script
   inserts `#include <cstdint>` at the top of every `src/*.cpp` before
   building.

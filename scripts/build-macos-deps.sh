@@ -237,6 +237,10 @@ build_yaml_cpp() {
 build_ffmpeg() {
     (
         cd "$1"
+        # On Darwin, configure links CoreFoundation, CoreVideo and CoreMedia
+        # into every build whatever its components; -dead_strip_dylibs keeps
+        # only the dylibs that supply a symbol, so a decode-only build loads
+        # none of the three.
         ./configure --prefix="$PREFIX" \
             --enable-gpl --enable-version3 \
             --enable-shared --disable-static \
@@ -244,7 +248,8 @@ build_ffmpeg() {
             --disable-autodetect --enable-pthreads --enable-zlib \
             --disable-network --disable-avdevice --disable-avfilter \
             --disable-swscale --disable-encoders --disable-muxers \
-            --extra-cflags="$MINFLAG" --extra-ldflags="$MINFLAG"
+            --extra-cflags="$MINFLAG" --extra-ldflags="$MINFLAG" \
+            --extra-ldsoflags="-Wl,-dead_strip_dylibs"
         # --disable-autodetect also covers the thread library; without it
         # FFmpeg's locks are no-ops, unsafe for an app that decodes on one
         # thread while it probes metadata on another.
