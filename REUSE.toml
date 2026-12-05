@@ -77,7 +77,7 @@ path = [
 SPDX-FileCopyrightText = "2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)"
 SPDX-License-Identifier = "OFL-1.1"
 
-# Documents, the desktop entry, the version file and the dotfiles.
+# Documents, the desktop entry, the version files and the dotfiles.
 [[annotations]]
 path = [
     "README.md",
@@ -85,6 +85,7 @@ path = [
     "THIRD-PARTY-NOTICES.md",
     "docs/*.md",
     "packaging/com.rawform.app.desktop",
+    "packaging/QT_VERSION.txt",
     "ui/VERSION.txt",
     ".gitignore",
     ".gitattributes",

@@ -5,7 +5,17 @@ All notable changes to rawform are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.5.0] - 2026-12-04
+
+The speaker layout release: multichannel files are declared with the
+speakers they name, up to 7.1.4 and 18 channels, whether WAV, CAF, AIFF,
+FLAC or decoded by FFmpeg, so each channel reaches its own speaker; on
+macOS, output follows the device's speaker configuration. ReplayGain weighs
+each channel by its speaker. The player bar's bit-perfect claim now covers
+the output device's volume and bit depth on macOS, and rawform's own volume
+in the system mixer on Linux. The macOS disk image is built from pinned
+sources for macOS 15, at the Qt minor version and the library versions the
+Flatpak uses.
 
 ### Added
 
@@ -39,6 +49,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   Flatpak builds), and a release fails if any file in the image needs a newer
   macOS. FFmpeg among them decodes only and carries no video codec libraries,
   LAME or OpenSSL, so the image is about 8 MB smaller (68.6 MB to 60.7 MB).
+- The Flatpak manifest pins each git source to its commit as well as its
+  release tag.
 - Local builds prefer an installed `~/Qt` tree of the release's Qt minor
   version, compare versions numerically (6.11 now ranks above 6.9), and print
   a note when the Qt they find is a different minor version.
@@ -121,7 +133,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   Playlist Columns window, the row drag gestures) and the third-party notices
   (Qt Network) describe the application as it is.
 
-[Unreleased]: https://github.com/ret2sender/rawform/compare/v1.4.0...HEAD
+[1.5.0]: https://github.com/ret2sender/rawform/releases/tag/v1.5.0
 
 ## [1.4.0] - 2026-11-17
 
