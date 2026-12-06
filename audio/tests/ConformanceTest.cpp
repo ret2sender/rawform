@@ -32,14 +32,15 @@
 //
 // Same hand-rolled CHECK harness as the other tests: no GoogleTest, no Catch2, a
 // failure tally that makes main() return non-zero. Each fixture is materialized
-// to a temp file (WAV via libsndfile, native and Ogg FLAC via libFLAC, MP3 and AAC
-// from embedded byte blobs that need no encoder), then opened THROUGH THE REAL
+// to a temp file (WAV via libsndfile; native and Ogg FLAC via libFLAC, including
+// an Ogg FLAC whose STREAMINFO carries no total, as ffmpeg writes them; MP3 and
+// AAC from embedded byte blobs that need no encoder), then opened THROUGH THE REAL
 // DecoderFactory. Routing through the factory makes this a dispatch test as well:
 // every fixture asserts it landed on the decoder it should have, which is the
 // direct proof that the FFmpeg fallback never shadows a native reference decoder,
 // that Ogg FLAC reaches libFLAC under an .oga or a .flac name, and that an
-// ADTS-AAC stream (whose frame sync sniffs as MP3) correctly falls through
-// libmpg123 to FFmpeg. An ISO BMFF head in front of a whole MP3
+// ADTS-AAC stream, whose own sniff gives it no native candidate, reaches FFmpeg.
+// An ISO BMFF head in front of a whole MP3
 // (checkFtypRouting) proves, in both builds, that an "ftyp" file reaches no
 // native decoder.
 //
@@ -238,8 +239,10 @@ FLAC__int32 quantize(float f, int bits) noexcept {
     return static_cast<FLAC__int32>(v);
 }
 
-// The container the FLAC encoder writes: a native FLAC stream, or FLAC in Ogg.
-enum class Container { Native, Ogg };
+// The container the FLAC encoder writes: a native FLAC stream, FLAC in Ogg, or
+// FLAC in Ogg written as a stream. A streamed write gives libFLAC no way back to
+// the first page, so STREAMINFO keeps a zero total, as in ffmpeg's Ogg FLAC.
+enum class Container { Native, Ogg, OggStreamed };
 
 using MetadataPtr =
     std::unique_ptr<FLAC__StreamMetadata, decltype(&FLAC__metadata_object_delete)>;
@@ -262,6 +265,17 @@ MetadataPtr commentBlock(const char* comment) {
     return block;
 }
 
+// libFLAC's write callback for a streamed encode: appends to the FILE it is given.
+FLAC__StreamEncoderWriteStatus writeToFile(const FLAC__StreamEncoder* /*enc*/,
+                                           const FLAC__byte buffer[], std::size_t bytes,
+                                           std::uint32_t /*samples*/,
+                                           std::uint32_t /*currentFrame*/, void* client) {
+    auto* f = static_cast<std::FILE*>(client);
+    return std::fwrite(buffer, 1, bytes, f) == bytes
+               ? FLAC__STREAM_ENCODER_WRITE_STATUS_OK
+               : FLAC__STREAM_ENCODER_WRITE_STATUS_FATAL_ERROR;
+}
+
 // FLAC via libFLAC's stream encoder. sampleAt(frame, channel) gives each sample
 // in [-1, 1); a non-null comments block is written after STREAMINFO.
 template <typename SampleAt>
@@ -276,7 +290,9 @@ bool encodeFlac(const std::string& path, int channels, int rate, int bits,
     ok &= FLAC__stream_encoder_set_channels(enc, static_cast<unsigned>(channels));
     ok &= FLAC__stream_encoder_set_bits_per_sample(enc, static_cast<unsigned>(bits));
     ok &= FLAC__stream_encoder_set_sample_rate(enc, static_cast<unsigned>(rate));
-    ok &= FLAC__stream_encoder_set_total_samples_estimate(enc, frames);
+    // The estimate is what STREAMINFO starts with; a streamed write keeps it.
+    ok &= FLAC__stream_encoder_set_total_samples_estimate(
+        enc, container == Container::OggStreamed ? 0 : frames);
     ok &= FLAC__stream_encoder_set_compression_level(enc, 5);
     if (comments != nullptr) {
         ok &= FLAC__stream_encoder_set_metadata(enc, &comments, 1);
@@ -285,12 +301,29 @@ bool encodeFlac(const std::string& path, int channels, int rate, int bits,
         FLAC__stream_encoder_delete(enc);
         return false;
     }
-    const FLAC__StreamEncoderInitStatus st =
-        container == Container::Ogg
-            ? FLAC__stream_encoder_init_ogg_file(enc, path.c_str(), nullptr, nullptr)
-            : FLAC__stream_encoder_init_file(enc, path.c_str(), nullptr, nullptr);
+    std::FILE*                    out = nullptr;  // the streamed write's file only
+    FLAC__StreamEncoderInitStatus st  = FLAC__STREAM_ENCODER_INIT_STATUS_ENCODER_ERROR;
+    switch (container) {
+        case Container::Native:
+            st = FLAC__stream_encoder_init_file(enc, path.c_str(), nullptr, nullptr);
+            break;
+        case Container::Ogg:
+            st = FLAC__stream_encoder_init_ogg_file(enc, path.c_str(), nullptr, nullptr);
+            break;
+        case Container::OggStreamed:
+            // A write callback and nothing else: no read, seek or tell.
+            out = std::fopen(path.c_str(), "wb");
+            if (out != nullptr) {
+                st = FLAC__stream_encoder_init_ogg_stream(enc, nullptr, &writeToFile,
+                                                          nullptr, nullptr, nullptr, out);
+            }
+            break;
+    }
     if (st != FLAC__STREAM_ENCODER_INIT_STATUS_OK) {
         FLAC__stream_encoder_delete(enc);
+        if (out != nullptr) {
+            std::fclose(out);
+        }
         return false;
     }
     constexpr unsigned       block = 1024;
@@ -315,6 +348,9 @@ bool encodeFlac(const std::string& path, int channels, int rate, int bits,
     }
     good = (FLAC__stream_encoder_finish(enc) != 0) && good;
     FLAC__stream_encoder_delete(enc);
+    if (out != nullptr) {
+        good = (std::fclose(out) == 0) && good;
+    }
     return good;
 }
 
@@ -354,6 +390,48 @@ bool createMp3(const std::string& p)  { return writeBytes(p, kMp3, sizeof(kMp3))
 // native-only build runs these rows too.
 bool createOggFlac(const std::string& p) {
     return writeFlac(p, 2, 44100, 16, 50000, Container::Ogg);
+}
+
+// The same stream with a zero total in STREAMINFO, so the decoder has to find
+// the length elsewhere.
+bool createOggFlacNoTotal(const std::string& p) {
+    return writeFlac(p, 2, 44100, 16, 50000, Container::OggStreamed);
+}
+
+// STREAMINFO's 36-bit total, read from the bytes of an Ogg FLAC. The mapping puts
+// the first packet alone on the first page (one lacing value), so STREAMINFO
+// starts at byte 45 and the total fills the low nibble of byte 58 and bytes 59 to
+// 62. -1 when the file is shorter than that.
+std::int64_t oggFlacHeaderTotal(const std::string& path) {
+    std::array<unsigned char, 63> head{};
+    std::FILE*                    f = std::fopen(path.c_str(), "rb");
+    if (f == nullptr) {
+        return -1;
+    }
+    const std::size_t got = std::fread(head.data(), 1, head.size(), f);
+    std::fclose(f);
+    if (got != head.size()) {
+        return -1;
+    }
+    std::uint64_t total = head[58] & 0x0Fu;
+    for (std::size_t i = 59; i < head.size(); ++i) {
+        total = (total << 8) | head[i];
+    }
+    return static_cast<std::int64_t>(total);
+}
+
+// The no-total row tests what it claims only if its STREAMINFO really reads 0.
+// The seekable write must read its full length through the same offsets, which
+// pins them.
+void checkOggFlacHeaderTotals() {
+    const std::string full = "rawform_conf_header_total.oga";
+    const std::string none = "rawform_conf_header_no_total.oga";
+    CHECK(createOggFlac(full));
+    CHECK(createOggFlacNoTotal(none));
+    CHECK(oggFlacHeaderTotal(full) == 50000);
+    CHECK(oggFlacHeaderTotal(none) == 0);
+    std::remove(full.c_str());
+    std::remove(none.c_str());
 }
 
 #if RAWFORM_HAVE_FFMPEG
@@ -2147,11 +2225,15 @@ int main() {
         // the .flac name such files often carry.
         {"oggflac",         ".oga",  &createOggFlac, Codec::Flac, DecoderKind::Flac, Tier::Strict, 2, 44100, 2.0e-4f},
         {"oggflac_as_flac", ".flac", &createOggFlac, Codec::Flac, DecoderKind::Flac, Tier::Strict, 2, 44100, 2.0e-4f},
+        // No total in STREAMINFO: the length must come from the stream itself.
+        {"oggflac_no_total", ".oga", &createOggFlacNoTotal, Codec::Flac, DecoderKind::Flac, Tier::Strict, 2, 44100, 2.0e-4f},
     };
     for (const Fixture& fx : fixtures) {
         std::printf("[conformance] %s\n", fx.name);
         runBattery(fx);
     }
+    std::printf("[conformance] Ogg FLAC header totals\n");
+    checkOggFlacHeaderTotals();
     checkFtypRouting();
 
     {

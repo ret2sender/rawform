@@ -69,11 +69,13 @@
 #include <FLAC/stream_decoder.h>
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>  // IWYU pragma: keep (std::uintN_t)
 #include <fstream>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -128,7 +130,7 @@ struct FlacDecoder::Impl {
     // ---- facts cached once from the metadata --------------------------------
     AudioFormat   fmt{};
     SourceInfo    src{};
-    std::uint64_t total      = 0;      // total samples (frames), 0 == unknown
+    std::uint64_t total      = 0;      // frames (see open()), 0 == unknown
     unsigned      channels   = 0;      // cached for the interleave math
     unsigned      bits       = 0;      // STREAMINFO bits-per-sample (16/24/...)
     float         invScale   = 0.0f;   // 1 / 2^(bits-1): int sample -> [-1, 1)
@@ -248,7 +250,7 @@ struct FlacDecoder::Impl {
         impl->bits     = si.bits_per_sample;
         impl->fmt      = AudioFormat{ .sampleRate = static_cast<std::uint32_t>(si.sample_rate),
                                       .channels   = static_cast<std::uint16_t>(si.channels) };
-        impl->total    = si.total_samples;  // 0 means unknown (streamed FLAC)
+        impl->total    = si.total_samples;  // 0 when written as a stream
         // 1 / 2^(bits-1) as the int-to-normalized-float scale. Generic over
         // depth, so 16, 24, and the rarer 8/12/20-bit FLAC all map correctly
         // with no special case; 24-bit sign extension is already done by libFLAC.
@@ -305,6 +307,117 @@ bool startsWithOggPage(const std::string& path) {
            std::string_view(head, sizeof(head)) == "OggS";
 }
 
+// Ogg page layout (RFC 3533): a 27-byte header ending in the segment count, then
+// that many lacing values, then the body they sum to. Fields are little-endian.
+constexpr std::size_t kOggHeaderBytes = 27;
+
+// How far back from the end lastOggGranule() looks: several maximal pages
+// (65,307 bytes each), so the last page ending a packet is in reach even after
+// a few pages that only continue one.
+constexpr std::uint64_t kOggTailWindow = 256 * 1024;
+
+[[nodiscard]] std::uint32_t le32(const unsigned char* p) noexcept {
+    return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16) |
+           (static_cast<std::uint32_t>(p[3]) << 24);
+}
+
+[[nodiscard]] std::uint64_t le64(const unsigned char* p) noexcept {
+    return static_cast<std::uint64_t>(le32(p)) |
+           (static_cast<std::uint64_t>(le32(p + 4)) << 32);
+}
+
+// Ogg's page checksum: CRC-32, polynomial 0x04C11DB7, MSB first, no reflection,
+// zero initial value and final XOR.
+constexpr std::array<std::uint32_t, 256> kOggCrcTable = [] {
+    std::array<std::uint32_t, 256> table{};
+    for (std::uint32_t i = 0; i < table.size(); ++i) {
+        std::uint32_t r = i << 24;
+        for (int bit = 0; bit < 8; ++bit) {
+            r = (r & 0x80000000u) != 0 ? (r << 1) ^ 0x04C11DB7u : r << 1;
+        }
+        table[i] = r;
+    }
+    return table;
+}();
+
+// A page's CRC as the format defines it: over the whole page with its own CRC
+// field (bytes 22 to 25) read as zero.
+[[nodiscard]] std::uint32_t oggPageCrc(std::span<const unsigned char> page) noexcept {
+    std::uint32_t crc = 0;
+    for (std::size_t i = 0; i < page.size(); ++i) {
+        const unsigned char b = (i >= 22 && i < 26) ? 0 : page[i];
+        crc = (crc << 8) ^ kOggCrcTable[((crc >> 24) ^ b) & 0xFFu];
+    }
+    return crc;
+}
+
+// The granule position of the stream's last page. For FLAC in Ogg it counts the
+// samples up to the end of the last frame the page completes, which is the
+// length a STREAMINFO written as a stream leaves at 0. Only a page whole inside
+// the tail window, with a matching CRC (an "OggS" inside audio data is not a
+// page), the first page's serial number and a granule other than -1 (a page
+// that completes no packet) counts. 0 when none does: the length stays unknown.
+[[nodiscard]] std::uint64_t lastOggGranule(const std::string& path) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) {
+        return 0;
+    }
+    const std::streamoff end = f.tellg();
+    if (end < static_cast<std::streamoff>(kOggHeaderBytes)) {
+        return 0;
+    }
+    const auto size = static_cast<std::uint64_t>(end);
+
+    std::array<unsigned char, kOggHeaderBytes> first{};
+    f.seekg(0);
+    if (!f.read(reinterpret_cast<char*>(first.data()), first.size())) {
+        return 0;
+    }
+    const std::uint32_t serial = le32(first.data() + 14);
+
+    const std::uint64_t        start = size > kOggTailWindow ? size - kOggTailWindow : 0;
+    std::vector<unsigned char> tail(static_cast<std::size_t>(size - start));
+    f.seekg(static_cast<std::streamoff>(start));
+    if (!f.read(reinterpret_cast<char*>(tail.data()),
+                static_cast<std::streamsize>(tail.size()))) {
+        return 0;
+    }
+
+    // Walk forward: a candidate that fails any test moves on by one byte, so the
+    // first real page boundary in the window is found; a real page is skipped
+    // whole, which lands on the next one.
+    std::uint64_t granule = 0;
+    std::size_t   pos     = 0;
+    while (pos + kOggHeaderBytes <= tail.size()) {
+        const unsigned char* p = tail.data() + pos;
+        if (std::string_view(reinterpret_cast<const char*>(p), 4) != "OggS" || p[4] != 0) {
+            ++pos;
+            continue;
+        }
+        const std::size_t headerLen = kOggHeaderBytes + p[26];
+        if (pos + headerLen > tail.size()) {
+            ++pos;
+            continue;
+        }
+        std::size_t pageLen = headerLen;
+        for (std::size_t s = kOggHeaderBytes; s < headerLen; ++s) {
+            pageLen += p[s];
+        }
+        if (pos + pageLen > tail.size() ||
+            le32(p + 22) != oggPageCrc(std::span(p, pageLen))) {
+            ++pos;
+            continue;
+        }
+        const std::uint64_t g = le64(p + 6);
+        if (le32(p + 14) == serial && g != ~std::uint64_t{0}) {
+            granule = g;
+        }
+        pos += pageLen;
+    }
+    return granule;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -334,9 +447,9 @@ std::unique_ptr<IDecoder> FlacDecoder::open(const std::string& path,
     FLAC__stream_decoder_set_metadata_respond(impl->dec,
                                               FLAC__METADATA_TYPE_VORBIS_COMMENT);
 
+    const bool                          ogg = startsWithOggPage(path);
     const FLAC__StreamDecoderInitStatus st =
-        startsWithOggPage(path)
-            ? FLAC__stream_decoder_init_ogg_file(
+        ogg ? FLAC__stream_decoder_init_ogg_file(
                   impl->dec, path.c_str(), &Impl::writeCallback,
                   &Impl::metadataCallback, &Impl::errorCallback, impl.get())
             : FLAC__stream_decoder_init_file(
@@ -378,9 +491,18 @@ std::unique_ptr<IDecoder> FlacDecoder::open(const std::string& path,
     impl->fmt.channelMask =
         sourceChannelMask(impl->speakerMask, static_cast<std::uint16_t>(impl->channels));
 
+    // A FLAC written as a stream, as ffmpeg writes Ogg FLAC, never went back to
+    // fill in STREAMINFO's total. In Ogg the last page's granule position carries
+    // the same count, in the sample numbering libFLAC's Ogg seek also uses; a
+    // native stream has no such field and its length stays unknown.
+    if (impl->total == 0 && ogg) {
+        impl->total = lastOggGranule(path);
+    }
+
     // SourceInfo. FLAC is lossless, so there is no constant bitrate; we report
     // the AVERAGE rate (file bytes over duration).
-    // 0 when the length is unknown, since then there is no duration to divide by.
+    // 0 when the length is still unknown, since then there is no duration to
+    // divide by.
     impl->src.codec         = Codec::Flac;
     impl->src.decoder       = DecoderKind::Flac;
     impl->src.bitsPerSample = static_cast<std::uint16_t>(impl->bits);

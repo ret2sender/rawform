@@ -5,6 +5,16 @@ All notable changes to rawform are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Ogg FLAC files with no length in their header, as ffmpeg writes them, now
+  report their duration, so the player shows their length and the seek bar
+  works.
+
+[Unreleased]: https://github.com/ret2sender/rawform/compare/v1.5.0...HEAD
+
 ## [1.5.0] - 2026-12-04
 
 The speaker layout release: multichannel files are declared with the
