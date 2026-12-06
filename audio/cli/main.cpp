@@ -73,6 +73,7 @@
 #else
 #include "sinks/PipeWireSink.h"
 #endif
+#include "OutcomeVerdict.h"
 #include <atomic>
 #include <chrono>
 // NOLINTNEXTLINE(modernize-deprecated-headers): the POSIX header, on purpose
@@ -109,7 +110,6 @@ enum class PlayRateFlag {
 using rawform::audio::AudioFormat;
 using rawform::audio::Codec;
 using rawform::audio::DecoderFactory;
-using rawform::audio::DecoderKind;
 using rawform::audio::IDecoder;
 using rawform::audio::SourceInfo;
 
@@ -147,19 +147,6 @@ const char* codecName(Codec c) noexcept {
     return "Unknown";
 }
 
-// Display name for which decoder handled the source. Exhaustive over DecoderKind
-// so it stays -Wswitch clean as the enum grows.
-const char* decoderKindName(DecoderKind d) noexcept {
-    switch (d) {
-        case DecoderKind::Sndfile: return "sndfile";
-        case DecoderKind::Flac:    return "libFLAC";
-        case DecoderKind::Mpg123:  return "mpg123";
-        case DecoderKind::Ffmpeg:  return "FFmpeg";
-        case DecoderKind::Unknown: break;
-    }
-    return "unknown";
-}
-
 // Formats a frame count and sample rate as m:ss for the status line.
 std::string durationString(std::uint64_t frames, std::uint32_t sampleRate) {
     if (sampleRate == 0 || frames == 0) {
@@ -173,51 +160,6 @@ std::string durationString(std::uint64_t frames, std::uint32_t sampleRate) {
                   static_cast<unsigned long long>(minutes),
                   static_cast<unsigned long long>(seconds));
     return buf;
-}
-
-// Formats a position in seconds as m:ss for the live readout. Guards NaN and a
-// negative value to a clean 0:00.
-std::string secondsToMMSS(double seconds) {
-    if (!std::isfinite(seconds) || seconds < 0.0) {  // NaN, inf, or negative
-        seconds = 0.0;
-    }
-    const auto total   = static_cast<std::uint64_t>(seconds);
-    const std::uint64_t minutes = total / 60;
-    const std::uint64_t secs    = total % 60;
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "%llu:%02llu",
-                  static_cast<unsigned long long>(minutes),
-                  static_cast<unsigned long long>(secs));
-    return buf;
-}
-
-// Parses a seek time as either "m:ss" (minutes and seconds, each possibly
-// fractional) or a raw seconds value. Returns false on a malformed input.
-bool parseTime(const std::string& s, double& out) {
-    if (s.empty()) {
-        return false;
-    }
-    const std::size_t colon = s.find(':');
-    if (colon == std::string::npos) {
-        char*        end = nullptr;
-        const double v   = std::strtod(s.c_str(), &end);
-        if (end == s.c_str()) {
-            return false;  // no digits consumed
-        }
-        out = v;
-        return true;
-    }
-    const std::string mm = s.substr(0, colon);
-    const std::string ss = s.substr(colon + 1);
-    char* e1 = nullptr;
-    char* e2 = nullptr;
-    const double minutes = std::strtod(mm.c_str(), &e1);
-    const double secs    = std::strtod(ss.c_str(), &e2);
-    if (e1 == mm.c_str() || e2 == ss.c_str()) {
-        return false;
-    }
-    out = minutes * 60.0 + secs;
-    return true;
 }
 
 // Shared header block for the info/hash path. Reads only the decoder's cached facts, so
@@ -413,9 +355,8 @@ using PlatformSink = rawform::audio::PipeWireSink;
 #endif
 
 using rawform::audio::AudioDeviceInfo; // RunRates' --device resolution
+using rawform::audio::DecoderKind;
 using rawform::audio::Engine;
-using rawform::audio::hasAlteration;
-using rawform::audio::OutputAlteration;
 using rawform::audio::OutputAlterations;
 using rawform::audio::RateDecision;
 using rawform::audio::RateManager;
@@ -424,6 +365,65 @@ using rawform::audio::RateRange;
 using rawform::audio::SinkCapabilities;
 using rawform::audio::State;
 using rawform::audio::TrackInfo;
+using rawform::cli::outcomeVerdict;
+
+// Display name for which decoder handled the source. Exhaustive over DecoderKind
+// so it stays -Wswitch clean as the enum grows.
+const char* decoderKindName(DecoderKind d) noexcept {
+    switch (d) {
+        case DecoderKind::Sndfile: return "sndfile";
+        case DecoderKind::Flac:    return "libFLAC";
+        case DecoderKind::Mpg123:  return "mpg123";
+        case DecoderKind::Ffmpeg:  return "FFmpeg";
+        case DecoderKind::Unknown: break;
+    }
+    return "unknown";
+}
+
+// Formats a position in seconds as m:ss for the live readout. Guards NaN and a
+// negative value to a clean 0:00.
+std::string secondsToMMSS(double seconds) {
+    if (!std::isfinite(seconds) || seconds < 0.0) {  // NaN, inf, or negative
+        seconds = 0.0;
+    }
+    const auto total   = static_cast<std::uint64_t>(seconds);
+    const std::uint64_t minutes = total / 60;
+    const std::uint64_t secs    = total % 60;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%llu:%02llu",
+                  static_cast<unsigned long long>(minutes),
+                  static_cast<unsigned long long>(secs));
+    return buf;
+}
+
+// Parses a seek time as either "m:ss" (minutes and seconds, each possibly
+// fractional) or a raw seconds value. Returns false on a malformed input.
+bool parseTime(const std::string& s, double& out) {
+    if (s.empty()) {
+        return false;
+    }
+    const std::size_t colon = s.find(':');
+    if (colon == std::string::npos) {
+        char*        end = nullptr;
+        const double v   = std::strtod(s.c_str(), &end);
+        if (end == s.c_str()) {
+            return false;  // no digits consumed
+        }
+        out = v;
+        return true;
+    }
+    const std::string mm = s.substr(0, colon);
+    const std::string ss = s.substr(colon + 1);
+    char* e1 = nullptr;
+    char* e2 = nullptr;
+    const double minutes = std::strtod(mm.c_str(), &e1);
+    const double secs    = std::strtod(ss.c_str(), &e2);
+    if (e1 == mm.c_str() || e2 == ss.c_str()) {
+        return false;
+    }
+    out = minutes * 60.0 + secs;
+    return true;
+}
 
 // Set by SIGINT/SIGTERM, polled by the loops. The handler does the only
 // async-signal-safe thing (a flag write); the device teardown and rate restore
@@ -592,39 +592,6 @@ const char* stateName(State s) noexcept {
         case State::Paused:  return "Paused";
     }
     return "?";
-}
-
-// The Output line's verdict: every alteration the engine reports, each with the
-// figure that explains it, so a terminal reader gets the whole claim rather
-// than the player bar's single phrase. Semicolons join the parts because the
-// depth part holds a comma. The depth figure follows the player bar: the
-// device's depth when it is the narrower one, otherwise the 24 bits the
-// float32 pipeline preserves.
-std::string outcomeVerdict(OutputAlterations mask, std::uint32_t sourceRateHz,
-                           std::uint16_t sourceBits, std::uint16_t deviceBits) {
-    if (mask == 0) {
-        return "bit-perfect";
-    }
-    std::string out;
-    const auto add = [&out](const std::string& part) {
-        if (!out.empty()) {
-            out += "; ";
-        }
-        out += part;
-    };
-    if (hasAlteration(mask, OutputAlteration::Resampled)) {
-        add("resampled from " + std::to_string(sourceRateHz) + " Hz");
-    }
-    if (hasAlteration(mask, OutputAlteration::SystemGain)) {
-        add("system volume or mute");
-    }
-    if (hasAlteration(mask, OutputAlteration::ReducedDepth)) {
-        const bool deviceShallower = deviceBits > 0 && deviceBits < sourceBits;
-        const unsigned shown = deviceShallower ? deviceBits : 24u;
-        add(std::to_string(sourceBits) + "-bit source, " + std::to_string(shown) +
-            "-bit output");
-    }
-    return out;
 }
 
 // Prints the engine's notifications. Fired on the engine thread; the writes here

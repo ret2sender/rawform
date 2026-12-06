@@ -484,3 +484,14 @@ add_executable(SpectrumAnalyzerTest tests/SpectrumAnalyzerTest.cpp)
 target_link_libraries(SpectrumAnalyzerTest PRIVATE rawform_audio)
 target_compile_options(SpectrumAnalyzerTest PRIVATE ${_rawform_warnings})
 add_test(NAME SpectrumAnalyzerTest COMMAND SpectrumAnalyzerTest)
+
+# The CLI's Output verdict: the exact words the play and interactive modes
+# print for the engine's alteration mask. Pure string building, so it needs no
+# sink and no device. Its header sits beside the CLI under cli/; the library
+# link brings the public include path for the alteration types.
+add_executable(OutcomeVerdictTest tests/OutcomeVerdictTest.cpp)
+target_link_libraries(OutcomeVerdictTest PRIVATE rawform_audio)
+target_include_directories(OutcomeVerdictTest
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/cli)
+target_compile_options(OutcomeVerdictTest PRIVATE ${_rawform_warnings})
+add_test(NAME OutcomeVerdictTest COMMAND OutcomeVerdictTest)

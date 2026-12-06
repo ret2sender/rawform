@@ -205,10 +205,11 @@ jobs:
     steps:
       # The engine dependency set WITHOUT pipewire-devel, on purpose: this
       # job exists to keep the sink-less configuration compiling (the #else
-      # stubs that mirror the real transport functions). There is no CMake
-      # option for it; audio/CMakeLists.txt defines RAWFORM_HAVE_PIPEWIRE=0
-      # whenever pkg-config cannot find libpipewire-0.3, so the absent
-      # package IS the configuration under test.
+      # stubs that mirror the real transport functions) with no warning, so
+      # its configure passes -Werror. There is no CMake option for the
+      # configuration itself; audio/CMakeLists.txt defines
+      # RAWFORM_HAVE_PIPEWIRE=0 whenever pkg-config cannot find
+      # libpipewire-0.3, so the absent package IS the configuration under test.
       - name: Install toolchain and dependencies
         run: |
           dnf install -y \
@@ -224,7 +225,7 @@ jobs:
       # no longer testing what it claims.
       - name: Configure engine (no PipeWire)
         run: |
-          cmake -S audio -B build-cli -G Ninja -DCMAKE_BUILD_TYPE=Debug 2>&1 | tee configure.log
+          cmake -S audio -B build-cli -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS=-Werror 2>&1 | tee configure.log
           grep -q 'libpipewire-0.3 not found' configure.log \
             || { echo "expected the libpipewire-0.3 not-found warning; is pipewire-devel installed?"; exit 1; }
 
