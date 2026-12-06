@@ -363,8 +363,8 @@ cmake --build build/core
 ctest --test-dir build/core
 
 # UI unit tests (opt-in; fourteen console binaries, no display needed). The
-# engine's ten tests are registered in this tree too but not built by it,
-# hence the label.
+# engine's tests are registered in this tree too but not built by it, hence
+# the label.
 cmake -S ui -B build/app -DRAWFORM_BUILD_TESTS=ON
 cmake --build build/app
 ctest --test-dir build/app -L ui
