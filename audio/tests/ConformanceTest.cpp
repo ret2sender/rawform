@@ -57,7 +57,8 @@
 //     zero read, the remainder shrinks monotonically as the seek target grows,
 //     and a repeated seek reproduces the same decode.
 //
-// The FFmpeg-decoded cases (AAC, AC3, DTS, WMA, ALAC as embedded byte blobs;
+// The FFmpeg-decoded cases (AAC in ADTS and in MP4, AC3, DTS, WMA, ALAC as embedded
+// byte blobs, the MP4 AAC also held to its stated length by checkContainerLength;
 // Vorbis and Opus generated through libsndfile's Ogg writers), and the
 // speaker-layout checks on four multichannel AC3 blobs (checkLayout, and
 // checkLayoutChange on two of them joined into one stream), compile in only when
@@ -451,6 +452,9 @@ bool createWma(const std::string& p) { return writeBytes(p, kWma, sizeof(kWma));
 #include "fixtures/AlacBlob.h"
 bool createAlac(const std::string& p) { return writeBytes(p, kAlac, sizeof(kAlac)); }
 
+#include "fixtures/AacM4aBlob.h"
+bool createAacM4a(const std::string& p) { return writeBytes(p, kAacM4a, sizeof(kAacM4a)); }
+
 // kAc3Layout40, kAc3LayoutQuadSide, kAc3Layout21 and kAc3Layout51Side, for
 // checkLayout below.
 #include "fixtures/Ac3LayoutBlob.h"
@@ -748,6 +752,33 @@ void checkProbe(const Fixture& fx, const char* expectedLabel) {
         CHECK(md->channels == fx.channels);
         CHECK(md->codecName == expectedLabel);
         CHECK(md->durationMs > 0);
+    }
+    std::remove(path.c_str());
+}
+
+// An MP4 states its exact length, and an AAC encoder's last frame runs past it into
+// padding. Delivery stops at the stated length, both from the start and from a seek
+// just short of the end, so the stop and a seek count positions alike.
+void checkContainerLength(const char* name, bool (*create)(const std::string&),
+                          std::uint64_t expectedFrames) {
+    const std::string path = std::string("rawform_length_") + name + ".m4a";
+    CHECK(create(path));
+    DecoderFactory            factory;
+    std::string               err;
+    std::unique_ptr<IDecoder> dec = factory.open(path, &err);
+    CHECK(dec != nullptr);
+    if (dec && dec->format().channels > 0) {
+        const unsigned ch   = dec->format().channels;
+        std::uint64_t  hash = 0;
+        CHECK(dec->totalFrames() == expectedFrames);
+        const std::uint64_t whole = decodeToEos(*dec, ch, hash);
+        std::printf("  %s: %llu frames stated, %llu decoded\n", name,
+                    static_cast<unsigned long long>(dec->totalFrames()),
+                    static_cast<unsigned long long>(whole));
+        CHECK(whole == expectedFrames);
+        constexpr std::uint64_t kTail = 100;
+        CHECK(dec->seek(expectedFrames - kTail));
+        CHECK(decodeToEos(*dec, ch, hash) == kTail);
     }
     std::remove(path.c_str());
 }
@@ -2628,9 +2659,10 @@ int main() {
     // The FFmpeg fixtures. Each runs the decode battery, whose si.codec and
     // si.decoder checks together prove the factory reached FfmpegDecoder and not a
     // native decoder (the routing guard, the exact failure the DTS/ASF sniff
-    // carve-outs fixed), plus the probe check on the read side. AAC/AC3/DTS/WMA/
-    // ALAC are embedded blobs; Vorbis and Opus are libsndfile-generated yet still
-    // decode through FFmpeg because SndfileDecoder declines those Ogg subtypes.
+    // carve-outs fixed), plus the probe check on the read side. AAC (ADTS and MP4),
+    // AC3, DTS, WMA and ALAC are embedded blobs; Vorbis and Opus are
+    // libsndfile-generated yet still decode through FFmpeg because SndfileDecoder
+    // declines those Ogg subtypes.
     {
         constexpr Fixture aac{"aac", ".aac", &createAac, Codec::Aac, DecoderKind::Ffmpeg,
                               Tier::Structural, 2, 44100, 0.0f};
@@ -2690,6 +2722,15 @@ int main() {
         checkProbe(alac, "ALAC");
     }
     {
+        // AAC in MP4, 0.25 s at 48 kHz: the container states 12,000 frames.
+        constexpr Fixture aacM4a{"aac_m4a", ".m4a", &createAacM4a, Codec::Aac,
+                                 DecoderKind::Ffmpeg, Tier::Structural, 2, 48000, 0.0f};
+        std::printf("[conformance] %s\n", aacM4a.name);
+        runBattery(aacM4a);
+        checkProbe(aacM4a, "AAC");
+        checkContainerLength(aacM4a.name, aacM4a.create, 12000);
+    }
+    {
         // The four layouts FFmpeg declares differently from the default order
         // for their channel count, then two sources in the default order.
         using P = ChannelPosition;
@@ -2717,7 +2758,7 @@ int main() {
                                0x0603, 7, 6);
     }
 #else
-    std::printf("[conformance] aac/ac3/dts/vorbis/opus/wma/alac/layouts SKIPPED: built "
+    std::printf("[conformance] aac/ac3/dts/vorbis/opus/wma/alac/aac_m4a/layouts SKIPPED: built "
                 "without FFmpeg (RAWFORM_HAVE_FFMPEG=0)\n");
 #endif
     // NOLINTEND(modernize-use-designated-initializers)

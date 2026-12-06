@@ -107,6 +107,7 @@ extern "C" {
 #include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -283,6 +284,12 @@ struct FfmpegDecoder::Impl {
     unsigned      channels = 0;     // cached for the interleave math
     ChannelOrder  order{};          // a custom order's reorder, applied in staging
     bool          seekable_ = false;
+
+    // capAtTotal: total is the container's exact statement of the length (see
+    // open()), so read() delivers nothing past it. position: the frame the next
+    // read() hands back, kept by read() and set by a successful seek().
+    bool          capAtTotal = false;
+    std::uint64_t position   = 0;
 
     // A frame's layout against the one open() declared, worked out once per
     // change of layout rather than per frame: seenLayout is the last layout met,
@@ -766,13 +773,16 @@ std::unique_ptr<IDecoder> FfmpegDecoder::open(const std::string& path,
     // ADTS-AAC, raw AC3/DTS) FFmpeg can only ESTIMATE it from the bitrate, which
     // is off by seconds (CBR comes out short, VBR long), so when that is the case
     // and the file is seekable we refine to an exact count with a demux-only scan
-    // and rewind. read() and seek() still behave against the real decoded EOF, so
-    // the refinement only improves the reported length and the seek scale. 0 means
+    // and rewind. For those streams read() and seek() still behave against the real
+    // decoded EOF, so the refinement only improves the reported length and the seek
+    // scale; an MP4 instead ends at its stated length (capAtTotal, below). 0 means
     // unknown.
-    std::uint64_t total = 0;
+    std::uint64_t total      = 0;
+    bool          fromStream = false;
     if (st->duration != AV_NOPTS_VALUE && st->duration > 0) {
         total = static_cast<std::uint64_t>(av_rescale_q(
             st->duration, st->time_base, AVRational{1, static_cast<int>(rate)}));
+        fromStream = true;
     } else if (impl->fmtCtx->duration != AV_NOPTS_VALUE &&
                impl->fmtCtx->duration > 0) {
         const double seconds =
@@ -811,6 +821,20 @@ std::unique_ptr<IDecoder> FfmpegDecoder::open(const std::string& path,
         avcodec_flush_buffers(impl->codecCtx);
     }
     impl->total = total;
+
+    // An MP4's stream duration is the sample count its edit list states. FFmpeg
+    // trims the encoder delay at the start from the same list but delivers the
+    // last codec frame whole, so a lossy track runs on into the encoder's padding
+    // (up to a frame: 1024 samples for AAC) and a gapless seam would play it as a
+    // short gap. Delivery stops at the stated length there. Other containers keep
+    // the decoded end: their durations are rounded (Matroska), estimated, or
+    // already trimmed by the demuxer (Ogg).
+    const AVInputFormat* demuxer = impl->fmtCtx->iformat;
+    const bool movDemuxer = demuxer != nullptr && demuxer->name != nullptr &&
+                            std::string_view(demuxer->name).starts_with("mov,");
+    impl->capAtTotal = movDemuxer && fromStream && total > 0 &&
+                       impl->fmtCtx->duration_estimation_method !=
+                           AVFMT_DURATION_FROM_BITRATE;
 
     // ---- the layout the stream starts with ---------------------------------
     // The stream analysis decodes ahead and leaves the codec parameters at the
@@ -892,11 +916,19 @@ std::uint64_t FfmpegDecoder::recoveredErrors() const noexcept {
 // EOS, 0 == EOS": the loop ends only when the request is satisfied or the
 // decoder reaches end of stream / an error with nothing left to hand back.
 std::size_t FfmpegDecoder::read(float* dst, std::size_t frames) {
-    if (frames == 0) {
-        return 0;
-    }
     if (m_impl->forcedEos) {
         return 0;  // positioned exactly at the end by a prior seek(totalFrames)
+    }
+    if (m_impl->capAtTotal) {
+        // Past the stated length is encoder padding: the stream ends there, and a
+        // request that reaches it comes back short, as at any other end.
+        const std::uint64_t left = m_impl->position < m_impl->total
+                                       ? m_impl->total - m_impl->position
+                                       : 0;
+        frames = static_cast<std::size_t>(std::min<std::uint64_t>(frames, left));
+    }
+    if (frames == 0) {
+        return 0;
     }
     const std::size_t ch   = m_impl->channels;
     std::size_t       done = 0;
@@ -956,6 +988,7 @@ std::size_t FfmpegDecoder::read(float* dst, std::size_t frames) {
             m_impl->pendingBytes = 0;
         }
     }
+    m_impl->position += done;
     return done;
 }
 
@@ -980,12 +1013,16 @@ bool FfmpegDecoder::seek(std::uint64_t frame) {
         if (frame == m_impl->total) {
             m_impl->forcedEos = true;
             m_impl->eof       = true;
+            m_impl->position  = frame;
             return true;
         }
         m_impl->forcedEos = false;
         return false;
     }
     m_impl->forcedEos = false;
+    // Every success below leaves the next read() at `frame`; a failure leaves the
+    // position unspecified, as the contract allows.
+    m_impl->position = frame;
 
     // Raw seek to the target timestamp: the target frame rescaled to the stream
     // time base, then offset by the stream's start_time so an offset-timestamped

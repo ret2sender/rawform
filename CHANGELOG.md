@@ -12,6 +12,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - Ogg FLAC files with no length in their header, as ffmpeg writes them, now
   report their duration, so the player shows their length and the seek bar
   works.
+- AAC in MP4 and M4A files ends at the length the file states, without the
+  encoder's padding, so gapless playback between such tracks no longer has a
+  short gap.
 
 [Unreleased]: https://github.com/ret2sender/rawform/compare/v1.5.0...HEAD
 
