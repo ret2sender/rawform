@@ -15,6 +15,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - AAC in MP4 and M4A files ends at the length the file states, without the
   encoder's padding, so gapless playback between such tracks no longer has a
   short gap.
+- Ogg Opus files report their exact length, which no longer counts the few
+  milliseconds the encoder adds at the start.
 
 [Unreleased]: https://github.com/ret2sender/rawform/compare/v1.5.0...HEAD
 

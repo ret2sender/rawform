@@ -58,9 +58,9 @@
 //     and a repeated seek reproduces the same decode.
 //
 // The FFmpeg-decoded cases (AAC in ADTS and in MP4, AC3, DTS, WMA, ALAC as embedded
-// byte blobs, the MP4 AAC also held to its stated length by checkContainerLength;
-// Vorbis and Opus generated through libsndfile's Ogg writers), and the
-// speaker-layout checks on four multichannel AC3 blobs (checkLayout, and
+// byte blobs; Vorbis and Opus generated through libsndfile's Ogg writers; the MP4
+// AAC and the Ogg Opus also held to their stated lengths by checkContainerLength),
+// and the speaker-layout checks on four multichannel AC3 blobs (checkLayout, and
 // checkLayoutChange on two of them joined into one stream), compile in only when
 // the library was built with FFmpeg (RAWFORM_HAVE_FFMPEG); without it they are
 // skipped with a single notice and the suite still runs the three native
@@ -756,13 +756,15 @@ void checkProbe(const Fixture& fx, const char* expectedLabel) {
     std::remove(path.c_str());
 }
 
-// An MP4 states its exact length, and an AAC encoder's last frame runs past it into
-// padding. Delivery stops at the stated length, both from the start and from a seek
-// just short of the end, so the stop and a seek count positions alike.
-void checkContainerLength(const char* name, bool (*create)(const std::string&),
-                          std::uint64_t expectedFrames) {
-    const std::string path = std::string("rawform_length_") + name + ".m4a";
-    CHECK(create(path));
+// A container that states an exact length is held to it: an MP4, whose AAC encoder's
+// last frame runs past that length into padding, and an Ogg Opus, whose stated
+// length must leave out the pre-skip FFmpeg trims from the start. Delivery stops at
+// the stated length, both from the start and from a seek just short of the end, so
+// the stop and a seek count positions alike. The count after seek(0) is printed, not
+// asserted: the structural tier already lets a rewound Opus count differ.
+void checkContainerLength(const Fixture& fx, std::uint64_t expectedFrames) {
+    const std::string path = std::string("rawform_length_") + fx.name + fx.ext;
+    CHECK(fx.create(path));
     DecoderFactory            factory;
     std::string               err;
     std::unique_ptr<IDecoder> dec = factory.open(path, &err);
@@ -772,9 +774,12 @@ void checkContainerLength(const char* name, bool (*create)(const std::string&),
         std::uint64_t  hash = 0;
         CHECK(dec->totalFrames() == expectedFrames);
         const std::uint64_t whole = decodeToEos(*dec, ch, hash);
-        std::printf("  %s: %llu frames stated, %llu decoded\n", name,
-                    static_cast<unsigned long long>(dec->totalFrames()),
-                    static_cast<unsigned long long>(whole));
+        CHECK(dec->seek(0));
+        const std::uint64_t rewound = decodeToEos(*dec, ch, hash);
+        std::printf("  %s: %llu frames stated, %llu decoded, %llu after seek(0)\n",
+                    fx.name, static_cast<unsigned long long>(dec->totalFrames()),
+                    static_cast<unsigned long long>(whole),
+                    static_cast<unsigned long long>(rewound));
         CHECK(whole == expectedFrames);
         constexpr std::uint64_t kTail = 100;
         CHECK(dec->seek(expectedFrames - kTail));
@@ -2662,7 +2667,8 @@ int main() {
     // carve-outs fixed), plus the probe check on the read side. AAC (ADTS and MP4),
     // AC3, DTS, WMA and ALAC are embedded blobs; Vorbis and Opus are
     // libsndfile-generated yet still decode through FFmpeg because SndfileDecoder
-    // declines those Ogg subtypes.
+    // declines those Ogg subtypes. The MP4 AAC and the Opus are also held to their
+    // stated lengths (checkContainerLength).
     {
         constexpr Fixture aac{"aac", ".aac", &createAac, Codec::Aac, DecoderKind::Ffmpeg,
                               Tier::Structural, 2, 44100, 0.0f};
@@ -2701,11 +2707,13 @@ int main() {
         runBattery(vorbisAsFlac);
     }
     {
+        // 50,000 frames at 48 kHz, stated without the encoder's pre-skip.
         constexpr Fixture opus{"opus", ".opus", &createOpus, Codec::Opus,
                                DecoderKind::Ffmpeg, Tier::Structural, 2, 48000, 0.0f};
         std::printf("[conformance] %s\n", opus.name);
         runBattery(opus);
         checkProbe(opus, "Opus");
+        checkContainerLength(opus, 50000);
     }
     {
         constexpr Fixture wma{"wma", ".wma", &createWma, Codec::Wma, DecoderKind::Ffmpeg,
@@ -2728,7 +2736,7 @@ int main() {
         std::printf("[conformance] %s\n", aacM4a.name);
         runBattery(aacM4a);
         checkProbe(aacM4a, "AAC");
-        checkContainerLength(aacM4a.name, aacM4a.create, 12000);
+        checkContainerLength(aacM4a, 12000);
     }
     {
         // The four layouts FFmpeg declares differently from the default order

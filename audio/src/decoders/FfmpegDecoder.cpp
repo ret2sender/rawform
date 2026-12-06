@@ -775,8 +775,14 @@ std::unique_ptr<IDecoder> FfmpegDecoder::open(const std::string& path,
     // and the file is seekable we refine to an exact count with a demux-only scan
     // and rewind. For those streams read() and seek() still behave against the real
     // decoded EOF, so the refinement only improves the reported length and the seek
-    // scale; an MP4 instead ends at its stated length (capAtTotal, below). 0 means
-    // unknown.
+    // scale; an MP4 instead ends at its stated length (capAtTotal, below). An Ogg
+    // Opus duration runs to the last granule, which counts the pre-skip that FFmpeg
+    // trims from the first packet, so the total leaves the pre-skip out to match the
+    // audio delivered and the seek scale. 0 means unknown.
+    const AVInputFormat*   demuxer     = impl->fmtCtx->iformat;
+    const std::string_view demuxerName = demuxer != nullptr && demuxer->name != nullptr
+                                             ? std::string_view(demuxer->name)
+                                             : std::string_view();
     std::uint64_t total      = 0;
     bool          fromStream = false;
     if (st->duration != AV_NOPTS_VALUE && st->duration > 0) {
@@ -788,6 +794,13 @@ std::unique_ptr<IDecoder> FfmpegDecoder::open(const std::string& path,
         const double seconds =
             static_cast<double>(impl->fmtCtx->duration) / AV_TIME_BASE;
         total = static_cast<std::uint64_t>(std::round(seconds * rate));
+    }
+    if (fromStream && demuxerName == "ogg" &&
+        st->codecpar->codec_id == AV_CODEC_ID_OPUS && st->codecpar->initial_padding > 0) {
+        const auto preSkip = static_cast<std::uint64_t>(st->codecpar->initial_padding);
+        if (preSkip < total) {
+            total -= preSkip;
+        }
     }
 
     // Seekability proxy (computed here because the refine below needs it): the I/O
@@ -829,9 +842,7 @@ std::unique_ptr<IDecoder> FfmpegDecoder::open(const std::string& path,
     // short gap. Delivery stops at the stated length there. Other containers keep
     // the decoded end: their durations are rounded (Matroska), estimated, or
     // already trimmed by the demuxer (Ogg).
-    const AVInputFormat* demuxer = impl->fmtCtx->iformat;
-    const bool movDemuxer = demuxer != nullptr && demuxer->name != nullptr &&
-                            std::string_view(demuxer->name).starts_with("mov,");
+    const bool movDemuxer = demuxerName.starts_with("mov,");
     impl->capAtTotal = movDemuxer && fromStream && total > 0 &&
                        impl->fmtCtx->duration_estimation_method !=
                            AVFMT_DURATION_FROM_BITRATE;
