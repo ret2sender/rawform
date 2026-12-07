@@ -92,6 +92,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/dict.h>
 #include <libavutil/error.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/samplefmt.h>
@@ -100,14 +101,17 @@ extern "C" {
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -246,6 +250,38 @@ std::uint16_t losslessDepth(AVCodecID id, const AVCodecParameters* par) {
 // decoders/FfmpegDuration.h as detail::scanExactFrames, shared with the
 // metadata probe so both compute identical lengths for raw AC3/DTS. The call
 // site below uses the detail:: name.
+
+// The gapless counts Apple's encoder writes into an iTunSMPB tag in place of an
+// edit list, in frames.
+struct ItunSmpb {
+    std::uint64_t delay   = 0;
+    std::uint64_t padding = 0;
+    std::uint64_t length  = 0;
+};
+
+// The tag holds whitespace-separated hex fields: one reserved, then the delay, the
+// padding and the source length. Fields past those are not needed. Anything that
+// is not a hex field in one of the first four places fails the whole tag, so a
+// mangled tag never trims a file.
+[[nodiscard]] std::optional<ItunSmpb> parseItunSmpb(std::string_view text) {
+    constexpr std::string_view kSpace = " \t\r\n";
+    std::array<std::uint64_t, 4> fields{};
+    for (std::uint64_t& field : fields) {
+        const std::size_t start = text.find_first_not_of(kSpace);
+        if (start == std::string_view::npos) {
+            return std::nullopt;
+        }
+        text.remove_prefix(start);
+        const char* const last = text.data() + text.size();
+        const auto [end, ec]   = std::from_chars(text.data(), last, field, 16);
+        if (ec != std::errc{} ||
+            (end != last && kSpace.find(*end) == std::string_view::npos)) {
+            return std::nullopt;
+        }
+        text.remove_prefix(static_cast<std::size_t>(end - text.data()));
+    }
+    return ItunSmpb{.delay = fields[1], .padding = fields[2], .length = fields[3]};
+}
 
 }  // namespace
 
@@ -778,7 +814,12 @@ std::unique_ptr<IDecoder> FfmpegDecoder::open(const std::string& path,
     // scale; an MP4 instead ends at its stated length (capAtTotal, below). An Ogg
     // Opus duration runs to the last granule, which counts the pre-skip that FFmpeg
     // trims from the first packet, so the total leaves the pre-skip out to match the
-    // audio delivered and the seek scale. 0 means unknown.
+    // audio delivered and the seek scale. An MP4 from Apple's encoder has no edit
+    // list: its stream duration counts the encoder delay and padding too, and its
+    // iTunSMPB tag states the source length, which becomes the total. The tag is
+    // taken only when its delay, padding and length add up to the stream duration:
+    // that ignores a stale tag, and a file whose edit list already gives the source
+    // length fails the sum, so nothing is trimmed twice. 0 means unknown.
     const AVInputFormat*   demuxer     = impl->fmtCtx->iformat;
     const std::string_view demuxerName = demuxer != nullptr && demuxer->name != nullptr
                                              ? std::string_view(demuxer->name)
@@ -800,6 +841,21 @@ std::unique_ptr<IDecoder> FfmpegDecoder::open(const std::string& path,
         const auto preSkip = static_cast<std::uint64_t>(st->codecpar->initial_padding);
         if (preSkip < total) {
             total -= preSkip;
+        }
+    }
+    if (fromStream && demuxerName.starts_with("mov,")) {
+        const AVDictionaryEntry* tag = av_dict_get(st->metadata, "iTunSMPB", nullptr, 0);
+        if (tag == nullptr) {
+            tag = av_dict_get(impl->fmtCtx->metadata, "iTunSMPB", nullptr, 0);
+        }
+        const std::optional<ItunSmpb> smpb = tag != nullptr && tag->value != nullptr
+                                                 ? parseItunSmpb(tag->value)
+                                                 : std::nullopt;
+        // Subtracting, not adding, keeps the sum test free of overflow.
+        if (smpb && smpb->length > 0 && smpb->delay <= total &&
+            smpb->padding <= total - smpb->delay &&
+            smpb->length == total - smpb->delay - smpb->padding) {
+            total = smpb->length;
         }
     }
 
@@ -835,13 +891,13 @@ std::unique_ptr<IDecoder> FfmpegDecoder::open(const std::string& path,
     }
     impl->total = total;
 
-    // An MP4's stream duration is the sample count its edit list states. FFmpeg
-    // trims the encoder delay at the start from the same list but delivers the
-    // last codec frame whole, so a lossy track runs on into the encoder's padding
-    // (up to a frame: 1024 samples for AAC) and a gapless seam would play it as a
-    // short gap. Delivery stops at the stated length there. Other containers keep
-    // the decoded end: their durations are rounded (Matroska), estimated, or
-    // already trimmed by the demuxer (Ogg).
+    // An MP4's total is the sample count its edit list states, or the source length
+    // in Apple's iTunSMPB tag. FFmpeg trims the encoder delay at the start, from the
+    // list or from the tag, but delivers the last codec frame whole, so a lossy
+    // track runs on into the encoder's padding (up to a frame: 1024 samples for AAC)
+    // and a gapless seam would play it as a short gap. Delivery stops at the stated
+    // length there. Other containers keep the decoded end: their durations are
+    // rounded (Matroska), estimated, or already trimmed by the demuxer (Ogg).
     const bool movDemuxer = demuxerName.starts_with("mov,");
     impl->capAtTotal = movDemuxer && fromStream && total > 0 &&
                        impl->fmtCtx->duration_estimation_method !=
